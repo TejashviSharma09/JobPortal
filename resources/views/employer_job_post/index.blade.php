@@ -1,0 +1,60 @@
+<x-layout>
+    {{-- dd(auth()->user()->employer->jobs()->get()) --}}
+    {{-- diff btw user()->employer->jobs() vs user()->employer()->jobs() --}}
+
+    <x-breadcrumbs class="mb-4" :links="['My Jobs' => '#']" />
+
+    <div class="mb-8 text-right">
+        <x-link-button href="{{ route('employer-job-post.create') }}">Add new</x-link-button>
+    </div>
+
+    {{-- dd($jobs) --}}
+
+    @forelse ( $jobs as $job ) 
+        <x-job-card :$job>
+            <div class="mb-4 text-sm text-slate-500">
+                @forelse ( $job->jobApplications as $application ) 
+                    <div class="mb-4 flex items-center justify-between">
+                        <div>
+                            <div>{{ $application->user->name }}</div>
+                            <div>{{ $application->created_at->diffForHumans() }}</div>
+                            <x-button class="underline !border-none !shadow-none !p-0 hover:!bg-transparent">
+                                Download CV
+                            </x-button>
+                        </div>
+                        <div>
+                            ${{ number_format($application->expected_salary) }} 
+                        </div>
+                    </div>
+                @empty 
+                    No applications yet
+                @endforelse 
+            </div>
+
+            <div class="flex space-x-2 items-center">
+                <x-link-button :href="route('employer-job-post.edit', $job)">
+                    Edit
+                </x-link-button>
+                <form action="{{ route('employer-job-post.destroy', $job) }}" method="POST" >
+                    @csrf 
+                    @method("DELETE") 
+
+                    <x-button>Delete</x-button>
+                </form>
+            </div>
+        </x-job-card>
+    @empty 
+        <div class="rounded-md border border-dashed border-slate-300 p-8 bg-slate-300">
+            <div class="text-center font-medium">
+                No jobs yet 
+            </div>
+            <div class="text-center">
+                Post your first job <a class="text-indigo-500 hover:underline" 
+                    href="{{ route('employer-job-post.create') }}">here!</a>
+            </div>
+
+        </div>
+    @endforelse 
+    
+    
+</x-layout>

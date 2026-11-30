@@ -1,0 +1,89 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Requests\JobPostRequest;
+use App\Models\Job;
+use Illuminate\Http\Request;
+
+class EmployerJobPostController extends Controller
+{
+    /**
+     * Display a listing of the resource.
+     */
+    public function index()
+    {
+        $this->authorize('viewAnyEmployer', Job::class); 
+
+        return view("employer_job_post.index", [
+            "jobs" => auth()->user()->employer
+                ->jobs()
+                ->with(["employer", "jobApplications", "jobApplications.user"])
+                ->withTrashed() 
+                ->latest()
+                ->get(),
+        ]);
+    }
+
+    /**
+     * Show the form for creating a new resource.
+     */
+    public function create()
+    {
+        $this->authorize('create', Job::class); 
+
+        return view("employer_job_post.create"); 
+    }
+
+    /**
+     * Store a newly created resource in storage.
+     */
+    public function store(JobPostRequest $request)
+    {
+        $this->authorize('create', Job::class); 
+
+        // $request->user()
+        auth()->user()->employer->jobs()->create( 
+            $request->validated()
+        );
+
+        return redirect()->route("employer-job-post.index")
+            ->with("success", "Job create successfully"); 
+    }
+
+    public function edit(Job $employerJobPost)
+    {
+        $this->authorize('update', $employerJobPost); 
+
+        // dd($employerJobPost);
+        return view("employer_job_post.edit", ["job" => $employerJobPost]); 
+    }
+
+    /**
+     * Update the specified resource in storage.
+     */
+    public function update(JobPostRequest $request, Job $employerJobPost)
+    {
+        $this->authorize('update', $employerJobPost); 
+
+        $employerJobPost->update(
+            $request->validated()
+        );
+
+        return redirect()->route("employer-job-post.index")
+            ->with("success", "Job updated successfully!"); 
+    }
+
+    /**
+     * Remove the specified resource from storage.
+     */
+    public function destroy(Job $employerJobPost)
+    {
+        // $this->authorize('delete', $employerJobPost);  
+
+        $employerJobPost->delete(); 
+
+        redirect()->route("employer-job-post.index")
+            ->with("success", "Job deleted.");
+    }
+}

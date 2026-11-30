@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+
+        <title>{{ config('app.name', 'Job Portal') }}</title>
+
+        <!-- @vite('resources/css/app.css') -->
+        @vite(['resources/css/app.css', 'resources/js/app.js'])
+
+    </head>
+    <!-- <body class="bg-[#FDFDFC] dark:bg-[#0a0a0a] text-[#1b1b18] flex p-6 lg:p-8 items-center lg:justify-center min-h-screen flex-col"> -->
+    <body class="mx-auto mt-10 max-w-2xl text-slate-700 bg-gradient-to-r from-green-100 to-blue-200">
+        <nav class="mb-8 flex justify-between text-lg font-medium">
+            <ul class="flex space-x-2">
+                <li class="border border-slate-400 text-sm p-1"><a href="{{ route("jobs.index") }}">Home</a></li>
+            </ul>
+            <ul class="flex space-x-2">
+                @auth
+                    <li class="border border-slate-400 text-sm p-1">
+                        <a href="{{ route("my-job-applications.index") }}">
+                            {{ auth()->user()->name ?? "Anonymous" }}
+                        </a>
+                    </li>
+                    <li class="border border-slate-400 text-sm p-1">
+                        <a href="{{ route('employer-job-post.index') }}">My Job Postings</a>
+                    </li>
+                    <li class="border border-slate-400 text-sm p-1">
+                        <form action="{{ route("auth.destroy") }}" method="POST">
+                            @csrf 
+                            @method("DELETE")
+                            <button class="cursor-pointer">Logout</button>
+                        </form>
+                    </li>
+                @else 
+                    <li><a href="{{ route("auth.create") }}">Sign in</a></li>
+                @endauth
+            </ul>
+        </nav>
+
+        @if(session('success')) 
+            <div role="alert"
+                class="my-8 p-4 rounded-md border-l-4 border-green-300 bg-green-100 text-green-700 opacity-75"
+            >
+                <p class="font-bold">Success!</p>
+                <p>{{ session("success") }}</p>
+            </div>
+        @endif 
+
+        @if(session('error')) 
+            <div role="alert"
+                class="my-8 p-4 rounded-md border-l-4 border-red-300 bg-red-100 text-red-700 opacity-75"
+            >
+                <p class="font-bold">Error!</p>
+                <p>{{ session("error") }}</p>
+            </div>
+        @endif 
+        
+
+        {{ $slot }}
+    </body>
+</html>

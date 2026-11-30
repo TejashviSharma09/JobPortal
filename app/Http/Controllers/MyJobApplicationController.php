@@ -1,0 +1,43 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\JobApplication;
+use Illuminate\Http\Request;
+
+class MyJobApplicationController extends Controller
+{
+    public function index()
+    {
+        return view("my_job_application.index", 
+        [
+            'applications' => auth()->user()->jobApplications()
+                // ->with("job") // this fetches employer for each x-job-card 
+                // ->with("job.employer") // implicitly fetched both job & employer 
+                // ->with("job", "job.employer") // this fetches it before the card hence reducing number of queries 
+                ->with([
+                    "job" => fn($query) => $query->withCount("jobApplications")
+                        ->withAvg("jobApplications", "expected_salary")
+                        ->withTrashed(),
+                    "job.employer"
+                ])  
+                ->latest()->get() 
+        ]); 
+    }
+
+    /* 
+    $jobApplication wont work here it needs to be $myJobApplication as the route is my-job-applications for correct binding. 
+    Verify with 'php artisan route:list' 
+    the route parameter from snake( my-job-applications/{my_job_application} ) to camel case($myJobApplication) 
+    */ 
+    // public function destroy(JobApplication $jobApplication)  
+    public function destroy(JobApplication $myJobApplication)
+    {
+        // dd($jobApplication);
+        // dd($myJobApplication);
+        $myJobApplication->delete();
+        return redirect()->back()->with([
+            "success" => "Job application removed."
+        ]);
+    }
+}
