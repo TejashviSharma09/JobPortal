@@ -6,6 +6,7 @@ use App\Http\Controllers\EmployerJobPostController;
 use App\Http\Controllers\JobApplicationController;
 use App\Http\Controllers\JobController;
 use App\Http\Controllers\MyJobApplicationController;
+use App\Http\Controllers\ProfileController;
 use Illuminate\Support\Facades\Route;
 
 Route::get("login", fn() => to_route("auth.create"))->name("login"); 
@@ -27,4 +28,19 @@ Route::middleware("auth")->group(function() {
 
     Route::middleware('employer-check')
         ->resource("employer-job-post", EmployerJobPostController::class); 
+    
+    Route::controller(ProfileController::class)
+        ->prefix('profile')
+        ->name('profile.')
+        ->group(function () {
+
+            Route::get('/', 'edit')
+                ->name('edit');
+
+            Route::patch('/', 'update')
+                ->name('update');
+
+            Route::delete('/avatar', 'destroyAvatar')
+                ->name('avatar.destroy');
+        });
 });

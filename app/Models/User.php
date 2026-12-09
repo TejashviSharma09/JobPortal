@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Facades\Storage;
 
 class User extends Authenticatable
 {
@@ -24,7 +25,10 @@ class User extends Authenticatable
         'name',
         'email',
         'password',
+        'phone',
+        'bio',
     ];
+    // Keep avatar_path out of $fillable because it should be controlled by the application, not user input. 
 
     /**
      * The attributes that should be hidden for serialization.
@@ -55,5 +59,31 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
         ];
+    }
+
+    public function avatarUrl(string $size = "small") : ?string {
+
+        if( !in_array( $size, ['small', 'medium', 'large'], true ) ) {
+            throw new \InvalidArgumentException('Invalid avatar size.'); 
+        }
+
+        if( !$this->avatar_path ) {
+            return null; 
+        }
+
+        /*
+            storage/app/public/
+            └── avatars/
+                └── 15/
+                    └── 550e8400-e29b-41d4-a716-446655440000/ 
+                        ├── small.webp
+                        ├── medium.webp
+                        └── large.webp
+            
+            $this->avatar_path DB value ==> (avatars/15/550e8400-e29b-41d4-a716-446655440000) 
+            The UUID also helps prevent stale browser caching when the user replaces their avatar. 
+        */
+        return Storage::disk("public")->url("{$this->avatar_path}/{$size}.webp"); 
+
     }
 }

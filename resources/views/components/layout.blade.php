@@ -17,12 +17,32 @@
                 <li class="border border-slate-400 text-sm p-1"><a href="{{ route("jobs.index") }}">Home</a></li>
             </ul>
             <ul class="flex space-x-2">
+                {{-- 
                 @auth
-                    <li class="border border-slate-400 text-sm p-1">
+                    <li class="flex items-center">
+                        <a href="{{ route('profile.edit') }}"
+                        class="flex items-center gap-2">
+
+                            <x-avatar
+                                :user="auth()->user()"
+                                size="small"
+                            />
+
+                            <span class="text-sm font-medium">
+                                {{ auth()->user()->name }}
+                            </span>
+                        </a>
+                    </li>
+                    <li class="flex items-center text-sm">
+                        <a href="{{ route('my-job-applications.index') }}">
+                            My Applications
+                        </a>
+                    </li>
+                    <!-- <li class="border border-slate-400 text-sm p-1">
                         <a href="{{ route("my-job-applications.index") }}">
                             {{ auth()->user()->name ?? "Anonymous" }}
                         </a>
-                    </li>
+                    </li> -->
                     <li class="border border-slate-400 text-sm p-1">
                         <a href="{{ route('employer-job-post.index') }}">My Job Postings</a>
                     </li>
@@ -36,6 +56,20 @@
                 @else 
                     <li><a href="{{ route("auth.create") }}">Sign in</a></li>
                 @endauth
+                --}}
+
+                @auth
+                    <li>
+                        <x-user-dropdown />
+                    </li>
+                @else
+                    <li>
+                        <a href="{{ route('auth.create') }}">
+                            Sign In
+                        </a>
+                    </li>
+                @endauth
+
             </ul>
         </nav>
 
