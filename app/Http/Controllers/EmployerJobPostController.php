@@ -79,11 +79,11 @@ class EmployerJobPostController extends Controller
      */
     public function destroy(Job $employerJobPost)
     {
-        // $this->authorize('delete', $employerJobPost);  
+        $this->authorize('delete', $employerJobPost); 
 
         $employerJobPost->delete(); 
 
-        redirect()->route("employer-job-post.index")
+        return redirect()->route("employer-job-post.index")
             ->with("success", "Job deleted.");
     }
 }

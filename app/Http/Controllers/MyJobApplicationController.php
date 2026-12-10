@@ -9,6 +9,9 @@ class MyJobApplicationController extends Controller
 {
     public function index()
     {
+
+        $this->authorize("viewAny", JobApplication::class); 
+
         return view("my_job_application.index", 
         [
             'applications' => auth()->user()->jobApplications()
@@ -35,6 +38,9 @@ class MyJobApplicationController extends Controller
     {
         // dd($jobApplication);
         // dd($myJobApplication);
+
+        $this->authorize("delete", $myJobApplication); 
+
         $myJobApplication->delete();
         return redirect()->back()->with([
             "success" => "Job application removed."

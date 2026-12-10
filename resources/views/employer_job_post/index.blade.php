@@ -32,15 +32,20 @@
             </div>
 
             <div class="flex space-x-2 items-center">
-                <x-link-button :href="route('employer-job-post.edit', $job)">
-                    Edit
-                </x-link-button>
-                <form action="{{ route('employer-job-post.destroy', $job) }}" method="POST" >
-                    @csrf 
-                    @method("DELETE") 
+                @can('update', $job)
+                    <x-link-button :href="route('employer-job-post.edit', $job)">
+                        Edit
+                    </x-link-button>
+                @endcan
 
-                    <x-button>Delete</x-button>
-                </form>
+                @can('delete', $job)
+                    <form action="{{ route('employer-job-post.destroy', $job) }}" method="POST" >
+                        @csrf 
+                        @method("DELETE") 
+
+                        <x-button>Delete</x-button>
+                    </form>
+                @endcan 
             </div>
         </x-job-card>
     @empty 

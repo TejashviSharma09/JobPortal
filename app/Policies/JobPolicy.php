@@ -18,7 +18,8 @@ class JobPolicy
 
     public function viewAnyEmployer(User $user) : bool {
         
-        return true;
+        // return true;
+        return null !== $user->employer;
     }
 
     /**
@@ -26,7 +27,8 @@ class JobPolicy
      */
     public function view(?User $user, job $job): bool
     {
-        return true;
+        // return true;
+        return !$job->trashed();
     }
 
     /**
@@ -42,7 +44,7 @@ class JobPolicy
      */
     public function update(User $user, job $job): bool | Response 
     {
-        if ($user->id !== $job->employer->user_id) return false; 
+        if ($job->trashed() || $user->id !== $job->employer->user_id) return false; 
 
         // if( $job->jobApplications->count() > 0 ) {
         if( $job->jobApplications()->count() > 0 ) {
@@ -57,7 +59,7 @@ class JobPolicy
      */
     public function delete(User $user, job $job): bool
     {
-        return $user->id === $job->employer->user_id;
+        return !$job->trashed() && $user->id === $job->employer->user_id;
     }
 
     /**
@@ -77,6 +79,6 @@ class JobPolicy
     }
 
     public function apply(User $user, Job $job) : bool {
-        return !$job->hasUserApplied($user);
+        return !$job->trashed() && !$job->hasUserApplied($user);
     }
 }

@@ -20,13 +20,15 @@
                         Average asking salary ${{ number_format($application->job->job_applications_avg_expected_salary) }} 
                     </div>
                 </div>
-                <div>
-                    <form action="{{ route('my-job-applications.destroy', $application) }}" method="POST">
-                        @csrf 
-                        @method('DELETE')
-                        <x-button class="!bg-red-500 text-white">Cancel</x-button>
-                    </form>
-                </div>
+                @can('delete', $application)
+                    <div>
+                        <form action="{{ route('my-job-applications.destroy', $application) }}" method="POST">
+                            @csrf 
+                            @method('DELETE')
+                            <x-button class="!bg-red-500 text-white">Cancel</x-button>
+                        </form>
+                    </div>
+                @endcan 
             </div>
         </x-job-card>
     @empty 

@@ -27,7 +27,8 @@ Route::middleware("auth")->group(function() {
     Route::resource("employer", EmployerController::class)->only("create", "store"); 
 
     Route::middleware('employer-check')
-        ->resource("employer-job-post", EmployerJobPostController::class); 
+        ->resource("employer-job-post", EmployerJobPostController::class)
+        ->except("show"); 
     
     Route::controller(ProfileController::class)
         ->prefix('profile')
