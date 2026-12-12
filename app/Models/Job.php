@@ -37,21 +37,26 @@ class Job extends Model
     public function scopeFilter( Builder|QueryBuilder $query, $filters ) : Builder|QueryBuilder {
         return 
             $query
-            ->when($filters["search"] ?? null, function($query, $search){
+            // ->when($filters["search"] ?? null, function($query, $search){
+            ->when(isset($filters["search"]), function($query) use ($filters) {
+                $search = $filters["search"]; 
                 $query->where(function($query) use ($search) {
                     $query
-                    ->where("title", "like", "%".$search."%")
+                    // ->where("title", "like", "%".$search."%")
+                    ->where("title", "like", "%{$search}%")
                     ->orWhere("description", "like", "%".$search."%")
                     ->orWhereHas("employer", function ($query) use ($search){
                         $query->where("company_name", "like", "%".$search."%"); 
                     });
                 }); 
             })
-            ->when($filters["min_salary"] ?? null, function($query, $minSalary) {
-                $query->where("salary", ">=", $minSalary);
-            })
-            ->when($filters["max_salary"] ?? null, function($query, $maxSalary) {
-                $query->where("salary", "<=", $maxSalary);
+            // ->when($filters["min_salary"] ?? null, function($query, $minSalary) {
+            ->when(isset($filters["min_salary"]), fn($query) => 
+                $query->where("salary", ">=", $filters["min_salary"]) 
+            )
+            // ->when($filters["max_salary"] ?? null, function($query, $maxSalary) {
+            ->when(isset($filters["max_salary"]), function($query) use ($filters) {
+                $query->where("salary", "<=", $filters["max_salary"]);
             })->when($filters["experience"] ?? null, function($query, $experience) {
                 $query->where("experience", $experience);
             })->when($filters["category"] ?? null, function($query, $category) {

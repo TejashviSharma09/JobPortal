@@ -18,7 +18,8 @@ class EmployerJobPostController extends Controller
         return view("employer_job_post.index", [
             "jobs" => auth()->user()->employer
                 ->jobs()
-                ->with(["employer", "jobApplications", "jobApplications.user"])
+                // ->with(["employer", "jobApplications", "jobApplications.user"])
+                ->with(["employer", "jobApplications.user"])
                 ->withTrashed() 
                 ->latest()
                 ->get(),
@@ -40,7 +41,7 @@ class EmployerJobPostController extends Controller
      */
     public function store(JobPostRequest $request)
     {
-        $this->authorize('create', Job::class); 
+        // $this->authorize('create', Job::class);  // adding the authorization in JobPostRequest as in this endpoint we got access to $request and coz request authorization will be excuted before request validation 
 
         // $request->user()
         auth()->user()->employer->jobs()->create( 
@@ -64,7 +65,7 @@ class EmployerJobPostController extends Controller
      */
     public function update(JobPostRequest $request, Job $employerJobPost)
     {
-        $this->authorize('update', $employerJobPost); 
+        // $this->authorize('update', $employerJobPost);  // adding the authorization in JobPostRequest as in this endpoint we got access to $request and coz request authorization will be excuted before request validation 
 
         $employerJobPost->update(
             $request->validated()

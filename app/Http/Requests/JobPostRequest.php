@@ -5,15 +5,22 @@ namespace App\Http\Requests;
 use App\Models\Job;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Auth\Access\Response;
+use Illuminate\Validation\Rule;
+use Illuminate\Support\Facades\Gate;
 
 class JobPostRequest extends FormRequest
 {
     /**
      * Determine if the user is authorized to make this request.
      */
-    public function authorize(): bool
+    // public function authorize(): bool
+    public function authorize(): Response
     {
-        return true;
+        // return true;
+        return $this->isMethod("POST")
+            ? Gate::inspect("create", Job::class)
+            : Gate::inspect("update", $this->route("employer_job_post"));
     }
 
     /**
@@ -23,13 +30,33 @@ class JobPostRequest extends FormRequest
      */
     public function rules(): array
     {
+        // return [
+        //     "title" => "required|string|max:255", 
+        //     "location" => "required|string|max:255", 
+        //     "salary" => "required|numeric|min:5000", 
+        //     "description" => "required|string", 
+        //     "experience" => "required|in:" . implode(",", Job::$experience), 
+        //     "category" => "required|in:" . implode(",", Job::$categories), 
+        // ];
+
         return [
-            "title" => "required|string|max:255", 
-            "location" => "required|string|max:255", 
-            "salary" => "required|numeric|min:5000", 
-            "description" => "required|string", 
-            "experience" => "required|in:" . implode(",", Job::$experience), 
-            "category" => "required|in:" . implode(",", Job::$categories), 
+            'title' => ['required', 'string', 'max:255'],
+            'location' => ['required', 'string', 'max:255'],
+            'salary' => [
+                'required', 'integer',
+                'min:5000', 'max:4294967295',
+            ],
+            'description' => [
+                'required', 'string', 'max:10000',
+            ],
+            'experience' => [
+                'required', 'string',
+                Rule::in(Job::$experience),
+            ],
+            'category' => [
+                'required', 'string',
+                Rule::in(Job::$categories),
+            ],
         ];
     }
 }

@@ -1,3 +1,11 @@
+@php 
+    $displayValue = old($name, $value); 
+
+    if (!is_scalar($displayValue) ||
+        in_array($type, ['password', 'file'], true)) {
+        $displayValue = '';
+    }
+@endphp 
 <div class="relative">
     @if("textarea" !== $type) 
         @if( $formRef )
@@ -23,12 +31,12 @@
         --}}
 
         <input x-ref="input-{{ $name }}" type="{{ $type }}" placeholder="{{ $placeholder }}" 
-            value="{{ old($name, $value) }}" name="{{ $name }}" id="{{ $name }}" 
+            value="{{ $displayValue }}" name="{{ $name }}" id="{{ $name }}" 
             @class([
                 "w-full rounded-md border-0 py-1.5 px-2.5 text-sm ring-1 placeholder:text-slate-400 focus:ring-2", 
                 "pr-8" => $formRef, 
-                "ring-slate-300" => !$errors->has("name"), 
-                "ring-red-300" => $errors->has("name")
+                "ring-slate-300" => !$errors->has($name), 
+                "ring-red-300" => $errors->has($name)
             ])
         />
     @else
@@ -36,11 +44,11 @@
             @class([
                     "w-full rounded-md border-0 py-1.5 px-2.5 text-sm ring-1 placeholder:text-slate-400 focus:ring-2", 
                     "pr-8" => $formRef, 
-                    "ring-slate-300" => !$errors->has("name"), 
-                    "ring-red-300" => $errors->has("name")
+                    "ring-slate-300" => !$errors->has($name), 
+                    "ring-red-300" => $errors->has($name)
                 ])
         >
-            {{ old($name, $value) }}
+            {{ $displayValue }}
         </textarea>
     
     @endif

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\JobFilterRequest;
 use App\Models\Job;
 use Illuminate\Http\Request;
 
@@ -10,7 +11,7 @@ class JobController extends Controller
     /**
      * Display a listing of the resource.
      */
-    public function index()
+    public function index(JobFilterRequest $request)
     {   
         $this->authorize('viewAny', Job::class); 
 
@@ -35,9 +36,11 @@ class JobController extends Controller
         //     $query->where("category", request("category"));
         // });
 
-        $filters = request()->only("search", "min_salary", "max_salary", "experience", "category");
+        // $filters = request()->only("search", "min_salary", "max_salary", "experience", "category");
         // $jobs = Job::query()->filter($filters);
-        $jobs = Job::with("employer")->filter($filters);
+        // $jobs = Job::with("employer")->filter($filters);
+        $jobs = Job::with("employer")
+            ->filter($request->validated());
 
         // dd($jobs->get());
 

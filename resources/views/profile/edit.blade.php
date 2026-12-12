@@ -1,5 +1,4 @@
 <x-layout>
-
     <x-card>
 
         <h1 class="text-2xl font-bold mb-6">
@@ -20,10 +19,9 @@
                 <x-avatar :user="$user" size="large" />
 
                 <div>
-                    <label for="avatar"
-                           class="block font-medium mb-2">
+                    <x-label for="avatar">
                         Profile picture
-                    </label>
+                    </x-label>
 
                     <input
                         id="avatar"
@@ -55,53 +53,37 @@
             ] as $field => $label)
 
                 <div>
-                    <label for="{{ $field }}"
-                           class="block font-medium mb-1">
+                    <x-label :for="$field">
                         {{ $label }}
-                    </label>
+                    </x-label>
 
-                    <input
-                        id="{{ $field }}"
-                        name="{{ $field }}"
-                        type="{{ match($field) {
+                    <x-text-input
+                        :name="$field"
+                        :value="$user->$field"
+                        :placeholder="$label"
+                        :form-ref="null"
+                        :type="match($field) {
                             'email' => 'email',
                             'phone' => 'tel',
                             default => 'text'
-                        } }}"
-                        value="{{ old($field, $user->$field) }}"
-                        class="w-full rounded-md border
-                               border-slate-300 p-2"
-                    >
-
-                    @error($field)
-                        <p class="text-red-500 text-sm">
-                            {{ $message }}
-                        </p>
-                    @enderror
+                        }"
+                    />
                 </div>
 
             @endforeach
 
             <div>
-                <label for="bio"
-                       class="block font-medium mb-1">
-                    Bio
-                </label>
+                <x-label for="bio">Bio</x-label>
 
-                <textarea
-                    id="bio"
+                <x-text-input
                     name="bio"
+                    :value="$user->bio"
+                    placeholder="Tell us about yourself"
+                    :form-ref="null"
+                    type="textarea"
                     rows="4"
                     maxlength="1000"
-                    class="w-full rounded-md border
-                           border-slate-300 p-2"
-                >{{ old('bio', $user->bio) }}</textarea>
-
-                @error('bio')
-                    <p class="text-red-500 text-sm">
-                        {{ $message }}
-                    </p>
-                @enderror
+                />
             </div>
 
             <x-button>
@@ -120,14 +102,12 @@
                 @csrf
                 @method('DELETE')
 
-                <button class="text-red-600 text-sm">
+                <button type="submit" class="text-red-600 text-sm">
                     Remove profile picture
                 </button>
-
             </form>
 
         @endif
 
     </x-card>
-
 </x-layout>

@@ -18,12 +18,14 @@ class JobApplicationController extends Controller
 
     public function store(Job $job, Request $request)
     {
-        $this->authorize("apply", $job); 
+        // $this->authorize("apply", $job); // authorized via StoreJobApplicationRequest 
 
-        $validatedData = $request->validate([
-            "expected_salary" => 'required|numeric|min:1|max:1000000',
-            "cv" => "required|file|mimes:pdf|max:2048"
-        ]);
+        // $validatedData = $request->validate([
+        //     "expected_salary" => 'required|numeric|min:1|max:1000000',
+        //     "cv" => "required|file|mimes:pdf|max:2048"
+        // ]);
+        
+        $validatedData = $request->validated();
 
         $file = $request->file("cv");
         $path = $file->store("cvs", "private");
