@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\CvDownloadController;
 use App\Http\Controllers\EmployerController;
 use App\Http\Controllers\EmployerJobPostController;
 use App\Http\Controllers\JobApplicationController;
@@ -25,6 +26,7 @@ Route::middleware("auth")->group(function() {
     Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy"); 
 
     Route::resource("employer", EmployerController::class)->only("create", "store"); 
+    Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
 
     Route::middleware('employer-check')
         ->resource("employer-job-post", EmployerJobPostController::class)

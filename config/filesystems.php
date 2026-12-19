@@ -43,7 +43,8 @@ return [
             'root' => storage_path('app/public'),
             'url' => rtrim(env('APP_URL', 'http://localhost'), '/').'/storage',
             'visibility' => 'public',
-            'throw' => false,
+            // 'throw' => false,
+            'throw' => true,
             'report' => false,
         ],
 
@@ -51,7 +52,8 @@ return [
         "private" => [
             "driver" => "local",
             "root" => storage_path("app/private"),
-            "visibility" => "private"
+            "visibility" => "private",
+            'throw' => true,
         ], 
 
         's3' => [

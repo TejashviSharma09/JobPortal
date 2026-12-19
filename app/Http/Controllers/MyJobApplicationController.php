@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\JobApplication;
+use App\Services\CvStorageService;
 use Illuminate\Http\Request;
 
 class MyJobApplicationController extends Controller
@@ -34,7 +35,7 @@ class MyJobApplicationController extends Controller
     the route parameter from snake( my-job-applications/{my_job_application} ) to camel case($myJobApplication) 
     */ 
     // public function destroy(JobApplication $jobApplication)  
-    public function destroy(JobApplication $myJobApplication)
+    public function destroy(JobApplication $myJobApplication, CvStorageService $cvStorage)
     {
         // dd($jobApplication);
         // dd($myJobApplication);
@@ -42,6 +43,8 @@ class MyJobApplicationController extends Controller
         $this->authorize("delete", $myJobApplication); 
 
         $myJobApplication->delete();
+        $cvStorage->cleanup($myJobApplication->cv_path);
+
         return redirect()->back()->with([
             "success" => "Job application removed."
         ]);

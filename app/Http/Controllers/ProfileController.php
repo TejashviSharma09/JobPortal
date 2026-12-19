@@ -59,7 +59,7 @@ class ProfileController extends Controller
             });
 
         } catch (Throwable $exception) {
-            $this->avatarService->delete($newPath);
+            $this->cleanupAvatar($newPath);
 
             throw $exception;
         }

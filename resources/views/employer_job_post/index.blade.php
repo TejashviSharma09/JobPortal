@@ -18,9 +18,13 @@
                         <div>
                             <div>{{ $application->user->name }}</div>
                             <div>{{ $application->created_at->diffForHumans() }}</div>
-                            <x-button class="underline !border-none !shadow-none !p-0 hover:!bg-transparent">
-                                Download CV
-                            </x-button>
+                            <!-- @if($application->cv_path) -->
+                                <!-- @can('downloadCV', $application) -->
+                                    <x-link-button href="{{ route('job-applications.cv.download', $application) }}" class="underline !border-none !shadow-none !p-0 hover:!bg-transparent">
+                                        Download CV
+                                    </x-link-button>
+                                <!-- @endcan  -->
+                            <!-- @endif -->
                         </div>
                         <div>
                             ${{ number_format($application->expected_salary) }} 

@@ -2,8 +2,11 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\StoreJobApplicationRequest;
 use App\Models\Job;
+use App\Services\CvStorageService;
 use Illuminate\Http\Request;
+use Throwable;
 // use Illuminate\Foundation\Auth\Access\AuthorizesRequests; 
 
 class JobApplicationController extends Controller
@@ -16,7 +19,7 @@ class JobApplicationController extends Controller
         return view("job_application.create", ["job" => $job]);
     }
 
-    public function store(Job $job, Request $request)
+    public function store(Job $job, StoreJobApplicationRequest $request, CvStorageService $cvStorage)
     {
         // $this->authorize("apply", $job); // authorized via StoreJobApplicationRequest 
 
@@ -27,14 +30,23 @@ class JobApplicationController extends Controller
         
         $validatedData = $request->validated();
 
-        $file = $request->file("cv");
-        $path = $file->store("cvs", "private");
+        // $file = $request->file("cv");
+        // $path = $file->store("cvs", "private");
 
-        $job->jobApplications()->create([
-            "user_id" => $request->user()->id,  
-            "expected_salary" => $validatedData["expected_salary"],
-            "cv_path" => $path,
-        ]);
+        $path = $cvStorage->upload($request->file("cv"), $job->id); 
+
+        try {
+            $job->jobApplications()->create([
+                "user_id" => $request->user()->id,  
+                "expected_salary" => $validatedData["expected_salary"],
+                "cv_path" => $path,
+            ]);
+        } catch (Throwable $exception) {
+            $cvStorage->cleanUp($path); 
+
+            throw $exception;
+        }
+
 
         return redirect()->route("jobs.show", $job)
             ->with("success", "Thank you! Job application submitted."); 

@@ -51,7 +51,12 @@ class AvatarService
             return $directory;
 
         } catch (Throwable $exception) {
-            $this->delete($directory);
+            // $this->delete($directory);
+            try {
+                $this->delete($directory);
+            } catch (Throwable $cleanupException) {
+                report($cleanupException);
+            }
 
             throw $exception;
         }
@@ -63,7 +68,12 @@ class AvatarService
             return;
         }
 
-        Storage::disk('public')
-            ->deleteDirectory($directory);
+        // Storage::disk('public')
+        //     ->deleteDirectory($directory);
+        if (!Storage::disk('public')->deleteDirectory($directory)) {
+            throw new RuntimeException(
+                'Unable to delete avatar directory.'
+            );
+        }
     }
 }
