@@ -8,6 +8,8 @@ use App\Services\AvatarService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Throwable;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\ValidationException;
 
 class ProfileController extends Controller
 {
@@ -47,6 +49,14 @@ class ProfileController extends Controller
                 ]));
 
                 if ($user->isDirty('email')) {
+                    $password = $request->validated('current_password');
+                    if (!is_string($password) || !Hash::check($password, $user->password)) {
+                        throw ValidationException::withMessages([
+                            'current_password' =>
+                                'Enter your current password to change your email.',
+                        ]);
+                    }
+
                     $user->email_verified_at = null;
                 }
 

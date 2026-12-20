@@ -10,17 +10,27 @@ use App\Http\Controllers\MyJobApplicationController;
 use App\Http\Controllers\ProfileController;
 use Illuminate\Support\Facades\Route;
 
-Route::get("login", fn() => to_route("auth.create"))->name("login"); 
-Route::resource("auth", AuthController::class)->only(["create", "store"]);
-Route::delete("logout", fn() => to_route("auth.destroy"));  // Security POV: must be 'delete' verb and not 'get' 
-// Route::delete("auth", "AuthController@destroy");
-Route::delete("auth", [AuthController::class, "destroy"])->name("auth.destroy");
-
 // Route::redirect("", "jobs");
 Route::get("", fn() => to_route("jobs.index"));
 Route::resource("jobs", JobController::class)->only(["index", "show"]);
 
+Route::middleware("guest")->group(function() {
+    Route::get("login", fn() => to_route("auth.create"))->name("login"); 
+    
+    // Route::resource("auth", AuthController::class)->only(["create", "store"]);
+    Route::get('auth/create', [AuthController::class, 'create'])
+        ->name('auth.create');
+
+    Route::post('auth', [AuthController::class, 'store'])
+        ->middleware('throttle:login')
+        ->name('auth.store');
+});
+
 Route::middleware("auth")->group(function() {
+    Route::delete("logout", fn() => to_route("auth.destroy"));  // Security POV: must be 'delete' verb and not 'get' 
+    // Route::delete("auth", "AuthController@destroy");
+    Route::delete("auth", [AuthController::class, "destroy"])->name("auth.destroy");
+
     Route::resource("job.application", JobApplicationController::class)->only("create", "store");
 
     Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy"); 
@@ -41,6 +51,7 @@ Route::middleware("auth")->group(function() {
                 ->name('edit');
 
             Route::patch('/', 'update')
+                ->middleware('throttle:10,1')
                 ->name('update');
 
             Route::delete('/avatar', 'destroyAvatar')

@@ -19,7 +19,7 @@
             <div class="mb-8 flex justify-between text-sm font-medium">
                 <div>
                     <div class="flex items-center space-x-2">
-                        <input type="checkbox" class="rounded-sm border border-slate-400" name="remember" id="remember">
+                        <input type="checkbox" class="rounded-sm border border-slate-400" name="remember" id="remember" value="1">
                         <label for="remember">Remeber me</label>
                     </div>
                 </div>

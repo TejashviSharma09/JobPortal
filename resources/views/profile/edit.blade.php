@@ -86,6 +86,20 @@
                 />
             </div>
 
+            <x-label for="current_password">
+                Current password
+            </x-label>
+
+            <x-text-input
+                name="current_password"
+                type="password"
+                :form-ref="null"
+            />
+
+            <p class="text-xs text-slate-500">
+                Required when changing your email address.
+            </p>
+
             <x-button>
                 Save Changes
             </x-button>
