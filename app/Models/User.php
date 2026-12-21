@@ -7,6 +7,7 @@ use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
@@ -54,8 +55,27 @@ class User extends Authenticatable
     public function companies(): BelongsToMany
     {
         return $this->belongsToMany(Company::class, 'company_memberships')
-            ->withPivot('role', 'status')->withTimestamps();
+            ->using(CompanyMembership::class)
+            ->withPivot("id", 'role', 'status')
+            ->withTimestamps();
     }
+
+    public function activeRecruitingCompanies(): BelongsToMany
+    {
+        return $this->companies()
+            ->wherePivot('status', 'active')
+            ->wherePivotIn('role', CompanyMembership::RECRUITING_ROLES);
+    }
+
+    public function resumes(): HasManyThrough
+    {
+        return $this->hasManyThrough(Resume::class, CandidateProfile::class);
+    }
+
+    public function createdJobs(): HasMany
+    {
+        return $this->hasMany(Job::class, 'created_by');
+     }
 
     // Legacy relationship: retain until company ownership is migrated.
     public function employer() : HasOne {

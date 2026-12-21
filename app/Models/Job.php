@@ -2,7 +2,6 @@
 
 namespace App\Models;
 
-use Illuminate\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
@@ -44,7 +43,7 @@ class Job extends Model
     {
         return $this->belongsTo(Location::class, 'location_id');
     }
-    
+
     public function employer() : BelongsTo {
         return $this->belongsTo(Employer::class);
     }
@@ -84,18 +83,22 @@ class Job extends Model
             });
     } 
 
-    public function hasUserApplied( Authenticatable|User|int $user ) : bool {
+    public function hasUserApplied( User|int $user ) : bool {
         
         /*
         Breakdown  
         $this->where('id', $this->id) ==> Its gets the a job based on the ID of the current job model 
         */
-        return $this->where('id', $this->id)
-            ->whereHas(
-                'jobApplications', 
-                fn($query) => $query->where('user_id', '=', $user->id ?? $user)
-            )->exists(); 
+        // return $this->where('id', $this->id)
+        //     ->whereHas(
+        //         'jobApplications', 
+        //         fn($query) => $query->where('user_id', '=', $user->id ?? $user)
+        //     )->exists(); 
         // we run ->exists() and not ->get() to return a bool type 
+
+        return $this->jobApplications()
+            ->where('user_id', $user instanceof User ? $user->getKey() : $user)
+            ->exists();
     }
 
 }

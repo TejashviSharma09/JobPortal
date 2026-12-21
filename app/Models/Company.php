@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 
 class Company extends Model
 {
@@ -18,8 +19,24 @@ class Company extends Model
     public function users(): BelongsToMany
     {
         return $this->belongsToMany(User::class, 'company_memberships')
-            ->withPivot('role', 'status')->withTimestamps();
+            ->using(CompanyMembership::class)
+            ->withPivot("id", 'role', 'status')
+            ->withTimestamps();
     }
+
+     public function activeRecruiters(): BelongsToMany
+    {
+        return $this->users()
+            ->wherePivot('status', 'active')
+            ->wherePivotIn('role', CompanyMembership::RECRUITING_ROLES);
+    }
+
+    public function jobApplications(): HasManyThrough
+    {
+        // Keep applications to archived jobs visible in recruitment history.
+        return $this->hasManyThrough(JobApplication::class, Job::class)
+            ->withTrashedParents();
+     }
 
     public function jobs(): HasMany
     {
