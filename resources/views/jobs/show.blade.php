@@ -23,7 +23,8 @@
             More jobs posted by {{ $job->employer->company_name }}
         </h2>
         <div class="text-sm text-slate-500">
-            @foreach ( $job->employer->jobs as $employerJob )
+            {{-- @foreach ( $job->employer->jobs as $employerJob ) --}} 
+            @foreach ( $relatedJobs as $employerJob )
                 <div class="mb-4 flex justify-between">
                     <div>
                         <div class="text-slate-700">

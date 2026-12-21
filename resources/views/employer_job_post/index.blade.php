@@ -13,6 +13,7 @@
     @forelse ( $jobs as $job ) 
         <x-job-card :$job>
             <div class="mb-4 text-sm text-slate-500">
+                {{-- 
                 @forelse ( $job->jobApplications as $application ) 
                     <div class="mb-4 flex items-center justify-between">
                         <div>
@@ -33,6 +34,12 @@
                 @empty 
                     No applications yet
                 @endforelse 
+                --}}
+                {{ $job->job_applications_count }} Applications
+                <x-link-button class="inline-block mt-1"
+                    :href="route('employer-job-post.applications', $job)">
+                    View Applications
+                </x-link-button>
             </div>
 
             <div class="flex space-x-2 items-center">
@@ -64,6 +71,8 @@
 
         </div>
     @endforelse 
+
+    {{ $jobs->links() }}
     
     
 </x-layout>

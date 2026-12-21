@@ -42,4 +42,6 @@
         </div>
     @endforelse 
 
+    {{ $applications->links() }}
+
 </x-layout>

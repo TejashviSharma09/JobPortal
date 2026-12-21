@@ -13,6 +13,7 @@ class MyJobApplicationController extends Controller
 
         $this->authorize("viewAny", JobApplication::class); 
 
+        /*
         return view("my_job_application.index", 
         [
             'applications' => auth()->user()->jobApplications()
@@ -27,6 +28,19 @@ class MyJobApplicationController extends Controller
                 ])  
                 ->latest()->get() 
         ]); 
+        */
+
+        $applications = auth()->user()->jobApplications()
+                    ->with([
+                        "job" => fn($query) => $query->withCount("jobApplications")
+                                    ->withAvg("jobApplications", "expected_salary")
+                                    ->withTrashed(),
+                        "job.employer"
+                    ])
+                    ->latest()
+                    ->orderByDesc('id')
+                    ->paginate(15);
+        return view("my_job_application.index", compact("applications"));
     }
 
     /* 

@@ -42,6 +42,14 @@ Route::middleware("auth")->group(function() {
         ->resource("employer-job-post", EmployerJobPostController::class)
         ->except("show"); 
     
+    Route::get(
+            'employer-job-post/{job}/applications',
+            [EmployerJobPostController::class, 'applications']
+        )
+        ->middleware('employer-check')
+        ->withTrashed()
+        ->name('employer-job-post.applications');
+    
     Route::controller(ProfileController::class)
         ->prefix('profile')
         ->name('profile.')

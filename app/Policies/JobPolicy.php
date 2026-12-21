@@ -46,9 +46,19 @@ class JobPolicy
     {
         if ($job->trashed() || $user->id !== $job->employer->user_id) return false; 
 
-        // if( $job->jobApplications->count() > 0 ) {
+        /*
         if( $job->jobApplications()->count() > 0 ) {
             return Response::deny("Cannot edit jobs with active applications");
+        }
+        */
+        $hasApplications = isset($job->job_applications_count)
+            ? $job->job_applications_count > 0
+            : $job->jobApplications()->exists();
+
+        if ($hasApplications) {
+            return Response::deny(
+                'Cannot edit jobs with active applications'
+            );
         }
 
         return true; 
@@ -80,5 +90,10 @@ class JobPolicy
 
     public function apply(User $user, Job $job) : bool {
         return !$job->trashed() && !$job->hasUserApplied($user);
+    }
+
+    public function viewApplications(User $user, Job $job): bool
+    {
+        return $user->id === $job->employer->user_id;
     }
 }

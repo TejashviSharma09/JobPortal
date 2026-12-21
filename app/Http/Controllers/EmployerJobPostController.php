@@ -15,6 +15,7 @@ class EmployerJobPostController extends Controller
     {
         $this->authorize('viewAnyEmployer', Job::class); 
 
+        /*
         return view("employer_job_post.index", [
             "jobs" => auth()->user()->employer
                 ->jobs()
@@ -24,6 +25,33 @@ class EmployerJobPostController extends Controller
                 ->latest()
                 ->get(),
         ]);
+        */
+
+        $jobs = auth()->user()->employer->jobs()
+            ->with('employer')
+            ->withCount('jobApplications')
+            ->withTrashed()
+            ->latest()
+            ->orderByDesc('id')
+            ->paginate(5);
+
+        return view('employer_job_post.index', compact('jobs'));
+    }
+
+    public function applications(Job $job)
+    {
+        $this->authorize('viewApplications', $job);
+
+        $applications = $job->jobApplications()
+            ->with('user:id,name')
+            ->latest()
+            ->orderByDesc('id')
+            ->paginate(10);
+
+        return view(
+            'employer_job_post.applications',
+            compact('job', 'applications')
+        );
     }
 
     /**

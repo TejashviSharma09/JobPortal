@@ -41,4 +41,7 @@
             </x-link-button>
         </x-job-card>
     @endforeach
+
+    {{ $jobs->links() }}
+    
 </x-layout>
