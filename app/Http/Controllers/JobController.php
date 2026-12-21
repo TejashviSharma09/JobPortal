@@ -74,13 +74,13 @@ class JobController extends Controller
 
         $job->load("employer"); 
         $relatedJobs = $job->employer->jobs()
-            ->where('id', '!=', $job->id)
-            ->latest()
-            ->orderByDesc('id')
-            ->limit(5)
-            ->get(['id', 'title', 'salary', 'created_at']);
+        ->where('id', '!=', $job->id)
+        ->latest()
+        ->orderByDesc('id')
+        ->limit(5)
+        ->get(['id', 'title', 'salary', 'created_at']);
 
-        return view('jobs.show', compact('job', 'relatedJobs'));
+    return view('jobs.show', compact('job', 'relatedJobs'));
     }
 
 }

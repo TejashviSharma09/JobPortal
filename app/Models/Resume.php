@@ -1,0 +1,25 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+
+class Resume extends Model
+{
+    // Create metadata only after a trusted private-storage upload.
+    protected $guarded = ['*'];
+
+    protected $hidden = ['disk', 'path', 'sha256'];
+
+    public function candidateProfile(): BelongsTo
+    {
+        return $this->belongsTo(CandidateProfile::class);
+    }
+
+    public function jobApplications(): HasMany
+    {
+        return $this->hasMany(JobApplication::class);
+    }
+}

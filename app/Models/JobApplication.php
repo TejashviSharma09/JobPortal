@@ -13,6 +13,11 @@ class JobApplication extends Model
 
     protected $fillable = ["user_id", "job_id", "expected_salary", "cv_path"];
 
+    public function resume(): BelongsTo
+    {
+        return $this->belongsTo(Resume::class);
+    }
+
     public function job() : BelongsTo {
         return $this->belongsTo(Job::class);
     }

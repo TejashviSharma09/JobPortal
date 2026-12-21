@@ -25,6 +25,26 @@ class Job extends Model
     public static array $categories = ["IT", "Finance", "Sales", "Marketing"]; 
     public static array $experience = ["entry", "intermediate", "senior"]; 
 
+    public function company(): BelongsTo
+    {
+        return $this->belongsTo(Company::class);
+    }
+
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function categoryRecord(): BelongsTo
+    {
+        return $this->belongsTo(Category::class, 'category_id');
+    }
+
+    public function locationRecord(): BelongsTo
+    {
+        return $this->belongsTo(Location::class, 'location_id');
+    }
+    
     public function employer() : BelongsTo {
         return $this->belongsTo(Employer::class);
     }
