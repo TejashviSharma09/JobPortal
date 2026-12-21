@@ -15,9 +15,8 @@
         </div>
         <div class="flex space-x-1">
             <x-tag>
-                <a href="{{ route("jobs.index", ["experience" => $job->experience]) }}">
-                    {{ Str::ucfirst($job->experience) }}
-                </a>
+                <a href="{{ route("jobs.index", ["experience" => $job->experience->value]) }}">
+                    {{ Str::ucfirst($job->experience->value) }}
             </x-tag>
             <x-tag>
                 <a href="{{ route("jobs.index", ["category" => $job->category]) }}">

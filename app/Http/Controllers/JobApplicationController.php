@@ -36,11 +36,20 @@ class JobApplicationController extends Controller
         $path = $cvStorage->upload($request->file("cv"), $job->id); 
 
         try {
-            $job->jobApplications()->create([
-                "user_id" => $request->user()->id,  
-                "expected_salary" => $validatedData["expected_salary"],
-                "cv_path" => $path,
-            ]);
+            // $job->jobApplications()->create([
+            //     "user_id" => $request->user()->id,  
+            //     "expected_salary" => $validatedData["expected_salary"],
+            //     "cv_path" => $path,
+            // ]);
+            $application = $job->jobApplications()->make([
+                'expected_salary' => $validatedData['expected_salary'],
+             ]);
+            $application->user()->associate($request->user());
+            $application->cv_path = $path;
+
+            if (!$application->save()) {
+                throw new \RuntimeException('Application could not be saved.');
+            }
         } catch (Throwable $exception) {
             $cvStorage->cleanUp($path); 
 

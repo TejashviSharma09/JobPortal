@@ -2,6 +2,9 @@
 
 namespace App\Models;
 
+use App\Casts\CurrencyCode;
+use App\Enums\SalaryPeriod;
+
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -11,7 +14,20 @@ class JobApplication extends Model
     /** @use HasFactory<\Database\Factories\JobApplicationFactory> */
     use HasFactory;
 
-    protected $fillable = ["user_id", "job_id", "expected_salary", "cv_path"];
+    // protected $fillable = ["user_id", "job_id", "expected_salary", "cv_path"];
+    protected $fillable = ['expected_salary'];
+
+    protected $hidden = ['cv_path'];
+
+    protected function casts(): array
+    {
+        return [
+            'expected_salary' => 'integer',
+            'expected_salary_amount' => 'decimal:2',
+            'expected_salary_currency' => CurrencyCode::class,
+            'expected_salary_period' => SalaryPeriod::class,
+        ];
+    }
 
     public function resume(): BelongsTo
     {

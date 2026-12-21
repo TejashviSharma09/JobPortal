@@ -2,6 +2,12 @@
 
 namespace App\Models;
 
+use App\Casts\CurrencyCode;
+use App\Enums\EmploymentType;
+use App\Enums\ExperienceLevel;
+use App\Enums\SalaryPeriod;
+use App\Enums\WorkArrangement;
+
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
@@ -9,7 +15,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use Illuminate\Database\Query\Builder as QueryBuilder;
+// use Illuminate\Database\Query\Builder as QueryBuilder;
 
 class Job extends Model
 {
@@ -22,7 +28,21 @@ class Job extends Model
     protected $fillable = ["title", "location", "salary", "description", "experience", "category"];
 
     public static array $categories = ["IT", "Finance", "Sales", "Marketing"]; 
-    public static array $experience = ["entry", "intermediate", "senior"]; 
+    // public static array $experience = ["entry", "intermediate", "senior"]; 
+
+    protected function casts(): array
+    {
+        return [
+            'experience' => ExperienceLevel::class,
+            'salary' => 'integer',
+            'salary_min' => 'decimal:2',
+            'salary_max' => 'decimal:2',
+            'currency' => CurrencyCode::class,
+            'salary_period' => SalaryPeriod::class,
+            'employment_type' => EmploymentType::class,
+            'work_arrangement' => WorkArrangement::class,
+        ];
+    }
 
     public function company(): BelongsTo
     {
@@ -52,6 +72,7 @@ class Job extends Model
         return $this->hasMany(JobApplication::class);
     }
 
+    /*
     // defining local query scope for job filtering 
     public function scopeFilter( Builder|QueryBuilder $query, $filters ) : Builder|QueryBuilder {
         return 
@@ -82,6 +103,35 @@ class Job extends Model
                 $query->where("category", $category);
             });
     } 
+    */
+
+    public function scopeForExperience(Builder $query, ExperienceLevel|string $level): Builder
+    {
+        return $query->where('job_listings.experience', $level instanceof ExperienceLevel ? $level->value : ExperienceLevel::from($level)->value);
+    }
+
+    public function scopeFilter(Builder $query, array $filters): Builder
+    {
+        return $query
+            ->when(isset($filters['search']), function (Builder $query) use ($filters) {
+                $search = $filters['search'];
+
+                $query->where(function (Builder $query) use ($search) {
+                    $query->where('title', 'like', "%{$search}%")
+                        ->orWhere('description', 'like', "%{$search}%")
+                        ->orWhereHas('employer', fn (Builder $employer) =>
+                            $employer->where('company_name', 'like', "%{$search}%"));
+                });
+            })
+            ->when(isset($filters['min_salary']), fn (Builder $query) =>
+                $query->where('salary', '>=', $filters['min_salary']))
+            ->when(isset($filters['max_salary']), fn (Builder $query) =>
+                $query->where('salary', '<=', $filters['max_salary']))
+            ->when($filters['experience'] ?? null, fn (Builder $query, $level) =>
+                $query->forExperience($level))
+            ->when($filters['category'] ?? null, fn (Builder $query, $category) =>
+                $query->where('category', $category));
+    }
 
     public function hasUserApplied( User|int $user ) : bool {
         

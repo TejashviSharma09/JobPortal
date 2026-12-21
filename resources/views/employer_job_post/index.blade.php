@@ -49,6 +49,14 @@
                     </x-link-button>
                 @endcan
 
+                @can('restore', $job)
+                    <form action="{{ route('employer-job-post.restore', $job) }}" method="POST">
+                        @csrf
+                        @method('PATCH')
+                        <x-button>Restore</x-button>
+                    </form>
+                @endcan
+
                 @can('delete', $job)
                     <form action="{{ route('employer-job-post.destroy', $job) }}" method="POST" >
                         @csrf 

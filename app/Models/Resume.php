@@ -13,6 +13,13 @@ class Resume extends Model
 
     protected $hidden = ['disk', 'path', 'sha256'];
 
+    protected function casts(): array
+    {
+        return [
+            'size_bytes' => 'integer',
+        ];
+    }
+
     public function candidateProfile(): BelongsTo
     {
         return $this->belongsTo(CandidateProfile::class);

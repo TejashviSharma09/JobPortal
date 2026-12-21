@@ -2,6 +2,9 @@
 
 namespace App\Models;
 
+use App\Enums\MembershipRole;
+use App\Enums\MembershipStatus;
+
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -40,7 +43,17 @@ class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        "avatar_path"
     ];
+
+    protected static function booted(): void
+    {
+        static::updating(function (User $user): void {
+            if ($user->isDirty('email')) {
+                $user->email_verified_at = null;
+            }
+        });
+    }
 
     public function candidateProfile(): HasOne
     {
@@ -63,8 +76,10 @@ class User extends Authenticatable
     public function activeRecruitingCompanies(): BelongsToMany
     {
         return $this->companies()
-            ->wherePivot('status', 'active')
-            ->wherePivotIn('role', CompanyMembership::RECRUITING_ROLES);
+            // ->wherePivot('status', 'active')
+            // ->wherePivotIn('role', CompanyMembership::RECRUITING_ROLES);
+            ->wherePivot('status', MembershipStatus::Active->value)
+            ->wherePivotIn('role', MembershipRole::recruitingValues());
     }
 
     public function resumes(): HasManyThrough

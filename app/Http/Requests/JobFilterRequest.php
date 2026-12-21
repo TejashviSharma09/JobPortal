@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Enums\ExperienceLevel;
 use App\Models\Job;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
@@ -38,7 +39,7 @@ class JobFilterRequest extends FormRequest
                 Rule::when($this->filled("min_salary"), ["gte:min_salary"])
             ], 
             "experience" => [
-                "nullable", "string", Rule::in(Job::$experience)
+                "nullable", "string", Rule::enum(ExperienceLevel::class)
             ], 
             "category" => [
                 "nullable", "string", Rule::in(Job::$categories)

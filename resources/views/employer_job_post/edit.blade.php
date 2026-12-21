@@ -24,10 +24,8 @@
                 </div>
                 <div>
                     <x-label for="experience" :required="true">Experience</x-label>
-                    <x-radio-group name="experience" :value="$job->experience" :allOption="false"
-                        :options="array_combine(array_map('ucfirst', \App\Models\Job::$experience), 
-                            \App\Models\Job::$experience)" 
-                    />
+                    <x-radio-group name="experience" :value="$job->experience->value" :allOption="false"
+                        :options="\App\Enums\ExperienceLevel::options()" />
                 </div>
                 <div>
                     <x-label for="category" :required="true">Category</x-label>

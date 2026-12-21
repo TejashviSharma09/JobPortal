@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\MembershipRole;
 use App\Models\Company;
 use App\Models\Skill;
 use App\Models\User;
@@ -26,7 +27,8 @@ class RecruitmentArchitectureTest extends TestCase
 
         $this->assertCount(2, $company->users);
         $this->assertCount(2, $first->companies);
-        $this->assertSame('owner', $company->users->find($first->id)->pivot->role);
+        // $this->assertSame('owner', $company->users->find($first->id)->pivot->role);
+        $this->assertSame(MembershipRole::Owner, $company->users->find($first->id)->pivot->role);
     }
 
     public function test_duplicate_memberships_are_rejected_by_database(): void

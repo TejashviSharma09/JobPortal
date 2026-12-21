@@ -103,6 +103,16 @@ class EmployerJobPostController extends Controller
             ->with("success", "Job updated successfully!"); 
     }
 
+    public function restore(Job $job)
+    {
+        $this->authorize('restore', $job);
+
+        $job->restore();
+
+        return redirect()->route('employer-job-post.index')
+            ->with('success', 'Job restored.');
+    }
+
     /**
      * Remove the specified resource from storage.
      */

@@ -10,6 +10,13 @@ class CandidateProfile extends Model
 {
     protected $fillable = ['headline', 'location_id', 'experience_months'];
 
+    protected function casts(): array
+    {
+        return [
+            'experience_months' => 'integer',
+        ];
+    }
+
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);

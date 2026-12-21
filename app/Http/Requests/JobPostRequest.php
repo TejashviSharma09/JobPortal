@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Enums\ExperienceLevel;
 use App\Models\Job;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
@@ -35,7 +36,7 @@ class JobPostRequest extends FormRequest
         //     "location" => "required|string|max:255", 
         //     "salary" => "required|numeric|min:5000", 
         //     "description" => "required|string", 
-        //     "experience" => "required|in:" . implode(",", Job::$experience), 
+        //     "experience" => "required|in:" . implode(",", array_column(ExperienceLevel::cases(), "value")),
         //     "category" => "required|in:" . implode(",", Job::$categories), 
         // ];
 
@@ -51,7 +52,7 @@ class JobPostRequest extends FormRequest
             ],
             'experience' => [
                 'required', 'string',
-                Rule::in(Job::$experience),
+                Rule::enum(ExperienceLevel::class),
             ],
             'category' => [
                 'required', 'string',

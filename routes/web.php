@@ -50,6 +50,11 @@ Route::middleware("auth")->group(function() {
         ->withTrashed()
         ->name('employer-job-post.applications');
     
+    Route::patch('employer-job-post/{job}/restore', [EmployerJobPostController::class, 'restore'])
+        ->middleware('employer-check')
+        ->withTrashed()
+        ->name('employer-job-post.restore');
+
     Route::controller(ProfileController::class)
         ->prefix('profile')
         ->name('profile.')

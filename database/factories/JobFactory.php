@@ -2,6 +2,7 @@
 
 namespace Database\Factories;
 
+use App\Enums\ExperienceLevel;
 use App\Models\Job;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
@@ -23,7 +24,8 @@ class JobFactory extends Factory
             "salary" => fake()->numberBetween(50_000, 150_000),
             "location" => fake()->city,
             "category" => fake()->randomElement(Job::$categories),
-            "experience" => fake()->randomElement(Job::$experience),
+            // "experience" => fake()->randomElement(Job::$experience),
+            "experience" => fake()->randomElement(ExperienceLevel::cases())->value,
         ];
     }
 }

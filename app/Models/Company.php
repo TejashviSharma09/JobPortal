@@ -2,6 +2,9 @@
 
 namespace App\Models;
 
+use App\Enums\MembershipRole;
+use App\Enums\MembershipStatus;
+
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -27,8 +30,10 @@ class Company extends Model
      public function activeRecruiters(): BelongsToMany
     {
         return $this->users()
-            ->wherePivot('status', 'active')
-            ->wherePivotIn('role', CompanyMembership::RECRUITING_ROLES);
+            // ->wherePivot('status', 'active')
+            // ->wherePivotIn('role', CompanyMembership::RECRUITING_ROLES);
+            ->wherePivot('status', MembershipStatus::Active->value)
+            ->wherePivotIn('role', MembershipRole::recruitingValues());
     }
 
     public function jobApplications(): HasManyThrough

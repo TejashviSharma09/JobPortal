@@ -77,7 +77,11 @@ class JobPolicy
      */
     public function restore(User $user, job $job): bool
     {
-        return $user->id === $job->employer->user_id;
+        // return $user->id === $job->employer->user_id;
+        // Company-linked jobs require the later tenant authorization cutover.
+        return $job->trashed()
+            && $job->company_id === null
+            && $user->id === $job->employer->user_id;
     }
 
     /**
