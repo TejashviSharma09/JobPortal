@@ -28,7 +28,9 @@ class EmployerJobPostController extends Controller
         */
 
         $jobs = auth()->user()->employer->jobs()
-            ->with('employer')
+            // ->with('employer')
+            ->cardColumns()
+            ->with('employer:id,company_name,user_id')
             ->withCount('jobApplications')
             ->withTrashed()
             ->latest()
@@ -43,10 +45,12 @@ class EmployerJobPostController extends Controller
         $this->authorize('viewApplications', $job);
 
         $applications = $job->jobApplications()
+            ->select(['id', 'job_id', 'user_id', 'expected_salary', 'cv_path', 'created_at'])
             ->with('user:id,name')
-            ->latest()
+            // ->latest()   // ID is unique and non-null; timestamps in the legacy schema are nullable. 
             ->orderByDesc('id')
-            ->paginate(10);
+            // ->paginate(10);
+            ->cursorPaginate(10);
 
         return view(
             'employer_job_post.applications',

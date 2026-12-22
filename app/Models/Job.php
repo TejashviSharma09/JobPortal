@@ -105,6 +105,17 @@ class Job extends Model
     } 
     */
 
+    // Only fields needed by the shared job card and legacy employer policies.
+    public function scopeCardColumns(Builder $query): Builder
+    {
+        return $query->select([
+            'job_listings.id', 'job_listings.employer_id', 'job_listings.company_id',
+            'job_listings.title', 'job_listings.location', 'job_listings.salary',
+            'job_listings.experience', 'job_listings.category',
+            'job_listings.created_at', 'job_listings.deleted_at',
+        ]);
+    }
+
     public function scopeForExperience(Builder $query, ExperienceLevel|string $level): Builder
     {
         return $query->where('job_listings.experience', $level instanceof ExperienceLevel ? $level->value : ExperienceLevel::from($level)->value);

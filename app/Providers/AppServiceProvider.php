@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 
+use Illuminate\Database\Eloquent\Model;
+
 class AppServiceProvider extends ServiceProvider
 {
     /**
@@ -23,6 +25,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+
+        // Fail fast on accidental N+1 queries in development and tests.
+        Model::preventLazyLoading($this->app->environment(['local', 'testing']));
+
         RateLimiter::for("login", function(Request $request) {
                 $email = $request->input("email"); 
 

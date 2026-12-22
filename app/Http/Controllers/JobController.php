@@ -46,7 +46,9 @@ class JobController extends Controller
         // return view("jobs.index", ["jobs" => $jobs->get()]);
 
         $filters = $request->validated();
-        $jobs = Job::with('employer')
+        // $jobs = Job::with('employer')
+        $jobs = Job::query()->cardColumns()
+            ->with('employer:id,company_name,user_id')
             ->filter($filters)
             ->latest()
             ->orderByDesc('id')
@@ -72,7 +74,8 @@ class JobController extends Controller
         ]);
         */
 
-        $job->load("employer"); 
+        // $job->load("employer"); 
+        $job->loadMissing("employer"); 
         $relatedJobs = $job->employer->jobs()
         ->where('id', '!=', $job->id)
         ->latest()

@@ -31,11 +31,21 @@ class MyJobApplicationController extends Controller
         */
 
         $applications = auth()->user()->jobApplications()
+                    // ->with([
+                    //     "job" => fn($query) => $query->withCount("jobApplications")
+                    //                 ->withAvg("jobApplications", "expected_salary")
+                    //                 ->withTrashed(),
+                    //     "job.employer"
+                    // ])
+                    // ->latest()
+                    // ->orderByDesc('id')
+                    // ->paginate(15);
+                    ->select(['id', 'user_id', 'job_id', 'expected_salary', 'created_at'])
                     ->with([
-                        "job" => fn($query) => $query->withCount("jobApplications")
-                                    ->withAvg("jobApplications", "expected_salary")
-                                    ->withTrashed(),
-                        "job.employer"
+                        'job' => fn ($query) => $query->cardColumns()
+                            ->withCount('jobApplications')
+                            ->withAvg('jobApplications', 'expected_salary'),
+                        'job.employer:id,company_name,user_id',
                     ])
                     ->latest()
                     ->orderByDesc('id')
