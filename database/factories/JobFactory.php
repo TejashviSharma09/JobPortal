@@ -4,6 +4,7 @@ namespace Database\Factories;
 
 use App\Enums\ExperienceLevel;
 use App\Models\Job;
+use App\Models\Employer;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -19,6 +20,7 @@ class JobFactory extends Factory
     public function definition(): array
     {
         return [
+            'employer_id' => Employer::factory(),
             "title" => fake()->jobTitle,
             "description" => fake()->paragraphs(3, true),
             "salary" => fake()->numberBetween(50_000, 150_000),

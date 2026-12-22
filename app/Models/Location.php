@@ -5,11 +5,14 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use InvalidArgumentException;
 
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Location extends Model
 {
+    use HasFactory; 
+    
     protected $fillable = ['country_code', 'region', 'city'];
 
     protected function countryCode(): Attribute

@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Enums\MembershipRole;
 use App\Enums\MembershipStatus;
 
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -12,6 +13,8 @@ use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 
 class Company extends Model
 {
+    use HasFactory; 
+    
     protected $fillable = ['name', 'slug', 'website', 'description'];
 
     public function memberships(): HasMany

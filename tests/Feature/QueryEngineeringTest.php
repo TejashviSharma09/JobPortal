@@ -98,8 +98,9 @@ class QueryEngineeringTest extends TestCase
         $applications = collect(Schema::getIndexes('job_applications'))->keyBy('name');
 
         $this->assertSame(['deleted_at', 'category', 'created_at', 'id'], $jobs['jp_jobs_category_idx']['columns']);
-        $this->assertSame(['job_id', 'user_id'], $applications['jp_apps_job_user_idx']['columns']);
-        $this->assertFalse($applications['jp_apps_job_user_idx']['unique']);
+        $this->assertSame(['job_id', 'user_id'], $applications['jp_apps_job_user_unique']['columns']);
+        $this->assertTrue($applications['jp_apps_job_user_unique']['unique']);
+        $this->assertFalse($applications->has('jp_apps_job_user_idx'));
         $this->assertSame(['job_id', 'id'], $applications['jp_apps_job_cursor_idx']['columns']);
     }
 

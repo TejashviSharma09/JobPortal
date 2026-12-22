@@ -8,6 +8,7 @@ use App\Services\CvStorageService;
 use Illuminate\Http\Request;
 use Throwable;
 // use Illuminate\Foundation\Auth\Access\AuthorizesRequests; 
+use Illuminate\Database\UniqueConstraintViolationException;
 
 class JobApplicationController extends Controller
 {
@@ -51,6 +52,16 @@ class JobApplicationController extends Controller
             if (!$application->save()) {
                 throw new \RuntimeException('Application could not be saved.');
             }
+        } catch (UniqueConstraintViolationException $exception) {
+            $cvStorage->cleanUp($path);
+
+            // The database, not the pre-insert policy check, wins concurrent submissions.
+            if ($job->jobApplications()->where('user_id', $request->user()->id)->exists()) {
+                return redirect()->route('jobs.show', $job)
+                    ->with('error', 'You have already applied for this job.');
+            }
+
+            throw $exception;
         } catch (Throwable $exception) {
             $cvStorage->cleanUp($path); 
 

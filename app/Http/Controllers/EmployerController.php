@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Requests\StoreEmployerRequest;
 use App\Models\Employer;
 use Illuminate\Http\Request;
+use Illuminate\Database\UniqueConstraintViolationException;
 
 class EmployerController extends Controller
 {
@@ -27,9 +28,19 @@ class EmployerController extends Controller
         //     ])
         // );
 
-        $request->user()->employer()->create(
-            $request->validated()
-        );
+        // $request->user()->employer()->create(
+        //     $request->validated()
+        // );
+        try {
+            $request->user()->employer()->create($request->validated());
+        } catch (UniqueConstraintViolationException $exception) {
+            if ($request->user()->employer()->exists()) {
+                return redirect()->route('jobs.index')
+                    ->with('error', 'Your employer account already exists.');
+            }
+
+            throw $exception;
+        }
 
         return redirect()->route("jobs.index")
             ->with("succcess", "Your employer account was created."); 
