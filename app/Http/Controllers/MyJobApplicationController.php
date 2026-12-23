@@ -40,12 +40,22 @@ class MyJobApplicationController extends Controller
                     // ->latest()
                     // ->orderByDesc('id')
                     // ->paginate(15);
-                    ->select(['id', 'user_id', 'job_id', 'expected_salary', 'created_at'])
+                    ->select(['id', 'user_id', 'job_id', 'expected_salary', 'expected_salary_amount', 'expected_salary_currency', 'expected_salary_period', 'created_at'])
                     ->with([
                         'job' => fn ($query) => $query->cardColumns()
                             ->withCount('jobApplications')
-                            ->withAvg('jobApplications', 'expected_salary'),
-                        'job.employer:id,company_name,user_id',
+                            ->withAvg([
+                                'jobApplications' => fn ($applications) => 
+                                    $applications
+                                    ->whereNull('expected_salary_amount')
+                                    ->whereNull('expected_salary_currency')
+                                    ->whereNull('expected_salary_period')
+                                ], 
+                            'expected_salary'),
+                        'job.company:id,name',
+                        'job.employer:id,company_name,company_id',
+                        'job.categoryRecord:id,name',
+                        'job.locationRecord:id,country_code,region,city'
                     ])
                     ->latest()
                     ->orderByDesc('id')

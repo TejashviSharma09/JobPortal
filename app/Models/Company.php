@@ -43,7 +43,15 @@ class Company extends Model
     {
         // Keep applications to archived jobs visible in recruitment history.
         return $this->hasManyThrough(JobApplication::class, Job::class)
-            ->withTrashedParents();
+            ->withTrashedParents()
+            ->where(function ($query) {
+                $query->whereNull('job_listings.employer_id')
+                    ->orWhereExists(function ($legacy) {
+                        $legacy->selectRaw('1')->from('employers')
+                            ->whereColumn('employers.id', 'job_listings.employer_id')
+                            ->whereColumn('employers.company_id', 'job_listings.company_id');
+                    });
+            });
      }
 
     public function jobs(): HasMany

@@ -14,6 +14,11 @@ class Employer extends Model
 
     protected $fillable = ["company_name"]; 
 
+    public function company(): BelongsTo
+    {
+        return $this->belongsTo(Company::class);
+    }
+
     public function jobs() : HasMany {
         return $this->hasMany(Job::class); 
     }

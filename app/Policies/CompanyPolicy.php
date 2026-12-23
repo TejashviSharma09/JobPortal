@@ -7,6 +7,12 @@ use App\Models\User;
 
 class CompanyPolicy
 {
+
+    public function create(User $user): bool
+    {
+        return $user->hasVerifiedEmail();
+    }
+
     public function viewRecruitment(User $user, Company $company): bool
     {
         // return $company->activeRecruiters()

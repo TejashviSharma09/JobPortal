@@ -90,7 +90,7 @@ class AuthorizationBaselineTest extends TestCase
 
         $this->actingAs($user)
             ->delete(route('employer-job-post.destroy', $job))
-            ->assertRedirect(route('employer-job-post.index'));
+            ->assertRedirect(route('employer-job-post.index', ['company_id' => $job->company_id]));
 
         $this->assertSoftDeleted($job);
     }

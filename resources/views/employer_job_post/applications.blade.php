@@ -9,11 +9,11 @@
 
             <div>
                 Expected salary:
-                ${{ number_format($application->expected_salary) }}
+                {{ $application->compensationLabel() }}
             </div>
 
             <div>
-                {{ $application->created_at->diffForHumans() }}
+                {{ $application->created_at?->diffForHumans() }}
             </div>
 
             @if($application->cv_path)

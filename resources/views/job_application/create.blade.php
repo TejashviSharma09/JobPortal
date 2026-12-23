@@ -13,7 +13,7 @@
             
             <div class="mb-4">
                 <x-label for="expected_salary" :required="true" class="mb-2 block text-sm font-medium text-slate-900">
-                    Expected Salary
+                    Expected Salary (legacy amount, units unspecified)
                 </x-label>
                 <x-text-input type="number" name="expected_salary" />
             </div>

@@ -129,7 +129,7 @@ class ModelInternalsTest extends TestCase
         $this->assertSame(SalaryPeriod::Annually, $application->expected_salary_period);
     }
 
-    public function test_only_legacy_owner_can_restore_archived_job_with_applications(): void
+    public function test_migrated_owner_can_restore_but_conflicting_mapping_cannot(): void
     {
         $job = $this->job();
         $owner = $job->employer->user;
@@ -147,7 +147,7 @@ class ModelInternalsTest extends TestCase
         $this->actingAs($otherOwner)->patch($url)->assertForbidden();
         $this->assertSoftDeleted($job);
 
-        $this->actingAs($owner)->patch($url)->assertRedirect(route('employer-job-post.index'));
+        $this->actingAs($owner)->patch($url)->assertRedirect(route('employer-job-post.index', ['company_id' => $job->company_id]));
         $this->assertNotSoftDeleted($job);
         $this->assertDatabaseHas('job_applications', ['id' => $application->id, 'job_id' => $job->id]);
 

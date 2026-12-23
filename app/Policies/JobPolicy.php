@@ -2,6 +2,7 @@
 
 namespace App\Policies;
 
+use App\Models\Company;
 use App\Models\User;
 use App\Models\Job;
 use Illuminate\Auth\Access\Response;
@@ -16,10 +17,9 @@ class JobPolicy
         return true;
     }
 
-    public function viewAnyEmployer(User $user) : bool {
-        
-        // return true;
-        return null !== $user->employer;
+    public function viewAnyEmployer(User $user): bool
+    {
+        return $user->activeRecruitingCompanies()->exists();
     }
 
     /**
@@ -28,15 +28,23 @@ class JobPolicy
     public function view(?User $user, job $job): bool
     {
         // return true;
-        return !$job->trashed();
+        return !$job->trashed() && Job::tenantResolved()->whereKey($job->id)->exists();;
     }
 
     /**
      * Determine whether the user can create models.
      */
-    public function create(User $user): bool
+    public function create(User $user, Company $company): bool
     {
-        return null !== $user->employer;
+        return $user->hasVerifiedEmail()
+            && $company->memberships()->recruiting()->where('user_id', $user->id)->exists();
+    }
+
+    private function recruits(User $user, Job $job): bool {
+        return $user->hasVerifiedEmail()
+            && Job::withTrashed()->tenantResolved()->whereKey($job->id)
+                ->whereHas('company.memberships', fn ($membership) =>
+                    $membership->recruiting()->where('user_id', $user->id))->exists();
     }
 
     /**
@@ -44,24 +52,12 @@ class JobPolicy
      */
     public function update(User $user, job $job): bool | Response 
     {
-        if ($job->trashed() || $user->id !== $job->employer->user_id) return false; 
-
-        /*
-        if( $job->jobApplications()->count() > 0 ) {
-            return Response::deny("Cannot edit jobs with active applications");
+        if ($job->trashed() || !$this->recruits($user, $job)) {
+            return false;
         }
-        */
-        $hasApplications = isset($job->job_applications_count)
-            ? $job->job_applications_count > 0
-            : $job->jobApplications()->exists();
-
-        if ($hasApplications) {
-            return Response::deny(
-                'Cannot edit jobs with active applications'
-            );
-        }
-
-        return true; 
+        return $job->jobApplications()->exists()
+        ? Response::deny('Cannot edit jobs with active applications')
+        : true;
     }
 
     /**
@@ -69,7 +65,7 @@ class JobPolicy
      */
     public function delete(User $user, job $job): bool
     {
-        return !$job->trashed() && $user->id === $job->employer->user_id;
+        return !$job->trashed() && $this->recruits($user, $job);
     }
 
     /**
@@ -77,11 +73,7 @@ class JobPolicy
      */
     public function restore(User $user, job $job): bool
     {
-        // return $user->id === $job->employer->user_id;
-        // Company-linked jobs require the later tenant authorization cutover.
-        return $job->trashed()
-            && $job->company_id === null
-            && $user->id === $job->employer->user_id;
+        return $job->trashed() && $this->recruits($user, $job); 
     }
 
     /**
@@ -89,15 +81,15 @@ class JobPolicy
      */
     public function forceDelete(User $user, job $job): bool
     {
-        return $user->id === $job->employer->user_id;
+        return false;
     }
 
     public function apply(User $user, Job $job) : bool {
-        return !$job->trashed() && !$job->hasUserApplied($user);
+        return $user->hasVerifiedEmail() && $this->view($user, $job) && !$job->hasUserApplied($user);
     }
 
     public function viewApplications(User $user, Job $job): bool
     {
-        return $user->id === $job->employer->user_id;
+        return $this->recruits($user, $job);
     }
 }

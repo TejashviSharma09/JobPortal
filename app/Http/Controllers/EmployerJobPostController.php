@@ -3,69 +3,53 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\JobPostRequest;
+use App\Models\Category;
 use App\Models\Job;
-use Illuminate\Http\Request;
+use App\Models\Location;
+use App\Models\Company;
+use App\Services\CompanyRecruitmentQueries;
+ use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class EmployerJobPostController extends Controller
 {
     /**
      * Display a listing of the resource.
      */
-    public function index()
+    public function index(Request $request, CompanyRecruitmentQueries $queries)
     {
-        $this->authorize('viewAnyEmployer', Job::class); 
+        $company = $queries->selectCompany($request->user(), $request->query('company_id'));
+        if (!$company) {
+            return redirect()->route('recruiting-companies.index');
+        }
+        $jobs = $queries->jobs($request->user(), $company, 5)->appends(['company_id' => $company->id]);
 
-        /*
-        return view("employer_job_post.index", [
-            "jobs" => auth()->user()->employer
-                ->jobs()
-                // ->with(["employer", "jobApplications", "jobApplications.user"])
-                ->with(["employer", "jobApplications.user"])
-                ->withTrashed() 
-                ->latest()
-                ->get(),
-        ]);
-        */
-
-        $jobs = auth()->user()->employer->jobs()
-            // ->with('employer')
-            ->cardColumns()
-            ->with('employer:id,company_name,user_id')
-            ->withCount('jobApplications')
-            ->withTrashed()
-            ->latest()
-            ->orderByDesc('id')
-            ->paginate(5);
-
-        return view('employer_job_post.index', compact('jobs'));
+        return view('employer_job_post.index', compact('jobs', 'company'));
     }
 
-    public function applications(Job $job)
+    public function applications(Job $job, Request $request, CompanyRecruitmentQueries $queries)
     {
-        $this->authorize('viewApplications', $job);
+        $applications = $queries->jobApplications($request->user(), $job);
 
-        $applications = $job->jobApplications()
-            ->select(['id', 'job_id', 'user_id', 'expected_salary', 'cv_path', 'created_at'])
-            ->with('user:id,name')
-            // ->latest()   // ID is unique and non-null; timestamps in the legacy schema are nullable. 
-            ->orderByDesc('id')
-            // ->paginate(10);
-            ->cursorPaginate(10);
-
-        return view(
-            'employer_job_post.applications',
-            compact('job', 'applications')
-        );
+        return view('employer_job_post.applications', compact('job', 'applications'));
     }
 
     /**
      * Show the form for creating a new resource.
      */
-    public function create()
+    public function create(Request $request, CompanyRecruitmentQueries $queries)
     {
-        $this->authorize('create', Job::class); 
+        $company = $queries->selectCompany($request->user(), $request->query('company_id'));
+        if (!$company) {
+            return redirect()->route('recruiting-companies.index');
+        }
+        $this->authorize('create', [Job::class, $company]);
 
-        return view("employer_job_post.create"); 
+        return view('employer_job_post.create', [
+            'company' => $company, 'locations' => Location::orderBy('city')->limit(100)->get(),
+        ]);
     }
 
     /**
@@ -73,23 +57,28 @@ class EmployerJobPostController extends Controller
      */
     public function store(JobPostRequest $request)
     {
-        // $this->authorize('create', Job::class);  // adding the authorization in JobPostRequest as in this endpoint we got access to $request and coz request authorization will be excuted before request validation 
+        $company = $request->selectedCompany();
+        DB::transaction(function () use ($request, $company) {
+            $this->authorize('create', [Job::class, $company]);
+            $job = $company->jobs()->make();
+            $job->creator()->associate($request->user());
+            $this->saveDetails($job, $request);
+        });
 
-        // $request->user()
-        auth()->user()->employer->jobs()->create( 
-            $request->validated()
-        );
-
-        return redirect()->route("employer-job-post.index")
-            ->with("success", "Job create successfully"); 
+        return redirect()->route('employer-job-post.index', ['company_id' => $company->id])
+            ->with('success', 'Job created successfully.');
     }
 
     public function edit(Job $employerJobPost)
     {
         $this->authorize('update', $employerJobPost); 
 
-        // dd($employerJobPost);
-        return view("employer_job_post.edit", ["job" => $employerJobPost]); 
+        return view('employer_job_post.edit', [
+            'job' => $employerJobPost,
+            'locations' => Location::orderBy('city')->limit(100)->get()->merge(
+                Location::whereKey($employerJobPost->location_id ?? 0)->get()
+            )->unique('id'),
+        ]);
     }
 
     /**
@@ -97,14 +86,15 @@ class EmployerJobPostController extends Controller
      */
     public function update(JobPostRequest $request, Job $employerJobPost)
     {
-        // $this->authorize('update', $employerJobPost);  // adding the authorization in JobPostRequest as in this endpoint we got access to $request and coz request authorization will be excuted before request validation 
+        // Re-fetch inside the transaction instead of trusting a stale bound resource.
+        DB::transaction(function () use ($request, $employerJobPost) {
+            $job = Job::query()->lockForUpdate()->findOrFail($employerJobPost->id);
+            $this->authorize('update', $job);
+            $this->saveDetails($job, $request);
+        });
 
-        $employerJobPost->update(
-            $request->validated()
-        );
-
-        return redirect()->route("employer-job-post.index")
-            ->with("success", "Job updated successfully!"); 
+        return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
+            ->with('success', 'Job updated successfully.');
     }
 
     public function restore(Job $job)
@@ -113,7 +103,7 @@ class EmployerJobPostController extends Controller
 
         $job->restore();
 
-        return redirect()->route('employer-job-post.index')
+        return redirect()->route('employer-job-post.index', ['company_id' => $job->company_id])
             ->with('success', 'Job restored.');
     }
 
@@ -126,7 +116,43 @@ class EmployerJobPostController extends Controller
 
         $employerJobPost->delete(); 
 
-        return redirect()->route("employer-job-post.index")
-            ->with("success", "Job deleted.");
+        return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
+            ->with('success', 'Job deleted.');
+    }
+
+    private function saveDetails(Job $job, JobPostRequest $request) : void {
+        $data = $request->validated();
+        $oldLocation = $job->location;
+        $oldSalary = $job->salary;
+        // Ownership and creator never come from the payload.
+        $job->fill($request->safe()->only(['title', 'location', 'salary', 'description', 'experience', 'category']));
+        $category = Category::firstOrCreate(['slug' => Str::slug($data['category'])], ['name' => $data['category']]);
+        if ($category->name !== $data['category']) {
+            throw ValidationException::withMessages(['category' => 'Conflicting category mapping. Contact the administrator.']);
+        }
+        $job->categoryRecord()->associate($category);
+
+        if (!empty($data['location_id'])) {
+            $location = Location::findOrFail($data['location_id']);
+            $job->locationRecord()->associate($location);
+            $job->location = $location->display_name;
+        } elseif ($job->location !== $oldLocation || array_key_exists('location_id', $data)) {
+            $job->locationRecord()->dissociate();
+        }
+
+        // Existing structured compensation stays intact unless explicitly edited
+        // in a later compensation workflow; never silently reinterpret legacy units.
+        if ($job->exists && $job->hasStructuredSalaryData()) {
+            if ((int) $oldSalary !== (int) $job->salary || !empty($data['currency']) || !empty($data['salary_period'])) {
+                throw ValidationException::withMessages(['salary' => 'Structured compensation is preserved; use the existing salary value.']);
+            }
+        } elseif (!empty($data['currency']) && !empty($data['salary_period'])) {
+            $job->salary_min = $data['salary'];
+            $job->salary_max = $data['salary_max'] ?? $data['salary'];
+            $job->currency = strtoupper($data['currency']);
+            $job->salary_period = $data['salary_period'];
+        }
+
+        $job->saveOrFail();
     }
 }

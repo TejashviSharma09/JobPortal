@@ -16,7 +16,7 @@ class QueryEngineeringTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_public_page_loads_one_employer_query_and_only_card_fields(): void
+    public function test_public_page_loads_one_company_query_and_only_card_fields(): void
     {
         $this->withoutVite();
         for ($i = 0; $i < 3; $i) {
@@ -33,14 +33,14 @@ class QueryEngineeringTest extends TestCase
             $this->assertCount(15, $jobs);
 
             foreach ($jobs as $job) {
-                $this->assertTrue($job->relationLoaded('employer'));
+                $this->assertTrue($job->relationLoaded('company'));
                 $this->assertArrayNotHasKey('description', $job->getAttributes());
             }
 
-            $employerQueries = collect(DB::getQueryLog())->filter(
-                fn ($entry) => preg_match('/\bfrom\s["`]?employers["`]?/i', $entry['query']) === 1,
+            $companyQueries = collect(DB::getQueryLog())->filter(
+                fn ($entry) => preg_match('/\bfrom\s["`]?companies["`]?/i', $entry['query']) === 1,
             );
-            $this->assertCount(1, $employerQueries);
+            $this->assertCount(1, $companyQueries);
         } finally {
             DB::disableQueryLog();
             DB::flushQueryLog();

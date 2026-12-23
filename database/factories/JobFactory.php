@@ -12,6 +12,18 @@ use Illuminate\Database\Eloquent\Factories\Factory;
  */
 class JobFactory extends Factory
 {
+
+    public function configure(): static
+    {
+        return $this->afterMaking(function (Job $job) {
+            if ($job->company_id === null && $job->employer_id !== null) {
+                $employer = Employer::findOrFail($job->employer_id);
+                $job->company_id = $employer->company_id;
+                $job->created_by ??= $employer->user_id;
+            }
+        });
+    }
+
     /**
      * Define the model's default state.
      *

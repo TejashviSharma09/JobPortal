@@ -83,12 +83,12 @@ class ProfileRecruitmentQueries extends Command
         }
 
         $queries = [
-            'Public listing' => Job::query()->cardColumns()->latest()->orderByDesc('id')->limit(15)->toBase(),
-            'Category listing' => Job::query()->cardColumns()->filter(['category' => 'IT'])->latest()->orderByDesc('id')->limit(15)->toBase(),
+            'Public listing' => Job::query()->tenantResolved()->cardColumns()->latest()->orderByDesc('id')->limit(15)->toBase(),
+            'Category listing' => Job::query()->tenantResolved()->cardColumns()->filter(['category' => 'IT'])->latest()->orderByDesc('id')->limit(15)->toBase(),
         ];
 
         if ($ids['employer-id'] !== null) {
-            $queries['Employer dashboard with counts'] = Job::withTrashed()->cardColumns()
+            $queries['Legacy employer diagnostic (compatibility)'] = Job::withTrashed()->cardColumns()
                 ->where('employer_id', $ids['employer-id'])
                 ->withCount('jobApplications')->latest()->orderByDesc('id')->limit(5)->toBase();
         }
@@ -120,6 +120,9 @@ class ProfileRecruitmentQueries extends Command
         }
 
         if ($ids['company-id'] !== null) {
+            $queries['Company dashboard with counts'] = Job::withTrashed()->tenantResolved()->cardColumns()
+                ->where('company_id', $ids['company-id'])->withCount('jobApplications')
+                ->latest()->orderByDesc('id')->limit(5)->toBase();
             // Reporting: pre-aggregate only the selected company's applications,
             // then LEFT JOIN to retain listings with zero applications.
             $counts = DB::table('job_applications as a')

@@ -7,6 +7,7 @@ use App\Enums\MembershipStatus;
 use Illuminate\Console\Command;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class AuditRecruitmentIntegrity extends Command
 {
@@ -63,6 +64,15 @@ class AuditRecruitmentIntegrity extends Command
             if ($count > 0) {
                 $this->error("Orphaned {$child}.{$column}: {$count}");
                 $orphans = $count;
+            }
+        }
+
+        if (Schema::hasColumn('employers', 'company_id')) {
+            $mappingOrphans = DB::table('employers as e')->leftJoin('companies as c', 'c.id', '=', 'e.company_id')
+                ->whereNotNull('e.company_id')->whereNull('c.id')->count();
+            if ($mappingOrphans) {
+                $this->error("Orphaned employers.company_id: {$mappingOrphans}");
+                $orphans = $mappingOrphans;
             }
         }
 

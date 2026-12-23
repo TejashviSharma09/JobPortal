@@ -1,8 +1,10 @@
 <x-layout>
-    <x-breadcrumbs :links="['My Job Postings' => route('employer-job-post.index'), 'Create' => '#']" class="mb-4" />
+    <x-breadcrumbs :links="['My Job Postings' => route('employer-job-post.index', ['company_id' => $company->id]), 'Create' => '#']" class="mb-4" />
     <x-card class="mb-8">
         <form action="{{ route('employer-job-post.store') }}" method="POST">
             @csrf 
+            <input type="hidden" name="company_id" value="{{ $company->id }}">
+           <p class="mb-4 font-medium">Posting for {{ $company->name }}</p>
 
             <div class="mb-4 grid grid-cols-2 gap-4">
                 <div>
@@ -12,10 +14,12 @@
                 <div>
                     <x-label for="location" :required="true">Location</x-label>
                     <x-text-input name="location" />
+                    @include('employer_job_post.location-select', ['selectedLocation' => null])
                 </div>
                 <div class="col-span-2">
-                    <x-label for="salary" :required="true">Salary</x-label>
+                    <x-label for="salary" :required="true">Salary (minimum or legacy amount)</x-label>
                     <x-text-input name="salary" type="number" />
+                    @include('employer_job_post.compensation-fields')
                 </div>
                 <div class="col-span-2">
                     <x-label for="description" :required="true">Description</x-label>

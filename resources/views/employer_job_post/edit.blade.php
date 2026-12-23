@@ -1,5 +1,5 @@
 <x-layout>
-    <x-breadcrumbs :links="['My Job Postings' => route('employer-job-post.index'), 'Edit Job' => '#']" class="mb-4" />
+    <x-breadcrumbs :links="['My Job Postings' => route('employer-job-post.index', ['company_id' => $job->company_id]), 'Edit Job' => '#']" class="mb-4" />
     <x-card class="mb-8">
         <form action="{{ route('employer-job-post.update', $job) }}" method="POST">
             @csrf 
@@ -13,10 +13,18 @@
                 <div>
                     <x-label for="location" :required="true">Location</x-label>
                     <x-text-input name="location" :value="$job->location" />
+                    @include('employer_job_post.location-select', ['selectedLocation' => $job->location_id])
                 </div>
                 <div class="col-span-2">
                     <x-label for="salary" :required="true">Salary</x-label>
-                    <x-text-input name="salary" type="number" :value="$job->salary" />
+                    @if($job->hasStructuredSalaryData())
+                        <input type="hidden" name="salary" value="{{ $job->salary }}">
+                        <p>{{ $job->compensationLabel() }}</p>
+                        <p class="text-xs text-slate-500">Existing structured compensation is preserved in this phase.</p>
+                    @else
+                        <x-text-input name="salary" type="number" :value="$job->salary" />
+                        @include('employer_job_post.compensation-fields')
+                    @endif
                 </div>
                 <div class="col-span-2">
                     <x-label for="description" :required="true">Description</x-label>

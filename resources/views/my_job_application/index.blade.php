@@ -7,17 +7,19 @@
             <div class="flex items-center justify-between text-xs text-slate-500">
                 <div>
                     <div>
-                        Applied {{ $application->created_at->diffForHumans() }}
+                        Applied {{ $application->created_at?->diffForHumans() }}
                     </div>
                     <div>
                         Other {{ Str::plural("applicant", $application->job->job_applications_count - 1) }} - 
                         {{ $application->job->job_applications_count - 1 }}
                     </div>
                     <div>
-                        Your asking salary ${{ number_format($application->expected_salary) }}
+                        Your asking salary {{ $application->compensationLabel() }}
                     </div>
                     <div>
-                        Average asking salary ${{ number_format($application->job->job_applications_avg_expected_salary) }} 
+                        @if($application->job->job_applications_avg_expected_salary !== null)
+                            Average legacy asking salary {{ number_format($application->job->job_applications_avg_expected_salary) }} (units unspecified)
+                        @endif
                     </div>
                 </div>
                 @can('delete', $application)

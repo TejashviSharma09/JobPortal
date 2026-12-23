@@ -16,9 +16,9 @@ return Application::configure(basePath: dirname(__DIR__))
             '^'.preg_quote((string) parse_url(config('app.url'), PHP_URL_HOST), '/').'$',
         ], subdomains: false);
 
-        $middleware->alias([
-            "employer-check" => App\Http\Middleware\EmployerCheck::class, 
-        ]);
+        // $middleware->alias([
+        //     "employer-check" => App\Http\Middleware\EmployerCheck::class, 
+        // ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->dontFlash(['token']);

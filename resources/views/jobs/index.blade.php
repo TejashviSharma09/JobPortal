@@ -10,7 +10,7 @@
                     <x-text-input name="search" placeholder="Search for any text" value="{{ request('search') }}" form-ref="filter-form"></x-text-input>
                 </div>
                 <div>
-                    <div class="mb-1 font-semibold">Salary</div>
+                    <div class="mb-1 font-semibold">Legacy salary (units unspecified)</div>
                     <div class="flex space-x-2">
                         <x-text-input name="min_salary" value="{{ request('min_salary') }}" placeholder="From" form-ref="filter-form"></x-text-input>
                         <x-text-input name="max_salary" value="{{ request('max_salary') }}" placeholder="To" form-ref="filter-form"></x-text-input>

@@ -36,7 +36,7 @@ class AuditRecruitmentCompensation extends Command
             ->each(function (object $job) use (&$stats, &$ids) {
                 if ($job->salary_min === null && $job->salary_max === null
                     && $job->currency === null && $job->salary_period === null) {
-                    $stats['legacy_only'];
+                    $stats['legacy_only']++;
 
                     return;
                 }
@@ -46,7 +46,7 @@ class AuditRecruitmentCompensation extends Command
                     && is_string($job->currency) && preg_match('/^[A-Z]{3}$/D', $job->currency) === 1
                     && in_array($job->salary_period, ['hourly', 'monthly', 'annually'], true);
 
-                $stats[$valid ? 'structured' : 'needs_review'];
+                $stats[$valid ? 'structured' : 'needs_review']++;
                 if (!$valid && count($ids) < 20) {
                     $ids[] = $job->id;
                 }

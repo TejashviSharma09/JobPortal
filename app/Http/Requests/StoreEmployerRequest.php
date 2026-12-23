@@ -28,7 +28,6 @@ class StoreEmployerRequest extends FormRequest
                 'string',
                 'min:3',
                 'max:255',
-                'unique:employers,company_name',
             ],
         ];
     }

@@ -29,6 +29,21 @@ class JobApplication extends Model
         ];
     }
 
+    public function compensationLabel(): string
+    {
+        $values = $this->getAttributes();
+        $amount = $values['expected_salary_amount'] ?? null;
+        $currency = $values['expected_salary_currency'] ?? null;
+        $period = $values['expected_salary_period'] ?? null;
+        if (is_numeric($amount) && $amount >= 0
+            && is_string($currency) && preg_match('/^[A-Z]{3}$/D', $currency)
+            && is_string($period) && SalaryPeriod::tryFrom($period)) {
+            return $currency.' '.number_format((float) $amount, 2).' / '.$period;
+        }
+
+        return number_format($this->expected_salary).' (legacy units unspecified)';
+    }
+
     public function resume(): BelongsTo
     {
         return $this->belongsTo(Resume::class);

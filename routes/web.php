@@ -5,6 +5,7 @@ use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\PasswordResetController;
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\RecruitingCompanyController;
 use App\Http\Controllers\CvDownloadController;
 use App\Http\Controllers\EmployerController;
 use App\Http\Controllers\EmployerJobPostController;
@@ -49,6 +50,12 @@ Route::middleware(["auth", "auth.session"])->group(function() {
     // Route::delete("auth", "AuthController@destroy");
     Route::delete("auth", [AuthController::class, "destroy"])->name("auth.destroy");
 
+    Route::get('email/verify', [EmailVerificationController::class, 'notice'])->name('verification.notice');
+    Route::get('email/verify/{id}/{hash}', [EmailVerificationController::class, 'verify'])
+        ->middleware(['signed', 'throttle:verification-link'])->name('verification.verify');
+    Route::post('email/verification-notification', [EmailVerificationController::class, 'send'])
+        ->middleware('throttle:verification-resend')->name('verification.send');
+
     Route::middleware('verified')->group(function () {
         Route::resource("job.application", JobApplicationController::class)->only("create", "store");
 
@@ -57,20 +64,20 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         Route::resource("employer", EmployerController::class)->only("create", "store"); 
         Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
 
-        Route::middleware('employer-check')
-            ->resource("employer-job-post", EmployerJobPostController::class)
+        Route::get('recruiting-companies', [RecruitingCompanyController::class, 'index'])->name('recruiting-companies.index');
+        Route::resource("employer-job-post", EmployerJobPostController::class)
             ->except("show"); 
         
         Route::get(
                 'employer-job-post/{job}/applications',
                 [EmployerJobPostController::class, 'applications']
             )
-            ->middleware('employer-check')
+            // ->middleware('employer-check')
             ->withTrashed()
             ->name('employer-job-post.applications');
         
         Route::patch('employer-job-post/{job}/restore', [EmployerJobPostController::class, 'restore'])
-            ->middleware('employer-check')
+            // ->middleware('employer-check')
             ->withTrashed()
             ->name('employer-job-post.restore');
     });

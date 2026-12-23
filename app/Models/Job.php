@@ -105,15 +105,61 @@ class Job extends Model
     } 
     */
 
+    // Company-only jobs are valid; retained legacy links must agree with the approved mapping.
+    public function scopeTenantResolved(Builder $query): Builder
+    {
+        return $query->whereNotNull('job_listings.company_id')
+            ->where(function (Builder $query) {
+                $query->whereNull('job_listings.employer_id')
+                    ->orWhereHas('employer', fn (Builder $employer) =>
+                        $employer->whereColumn('employers.company_id', 'job_listings.company_id'));
+            });
+    }
+
     // Only fields needed by the shared job card and legacy employer policies.
     public function scopeCardColumns(Builder $query): Builder
     {
         return $query->select([
-            'job_listings.id', 'job_listings.employer_id', 'job_listings.company_id',
+            'job_listings.id', 'job_listings.employer_id', 'job_listings.company_id', 'job_listings.created_by',
             'job_listings.title', 'job_listings.location', 'job_listings.salary',
-            'job_listings.experience', 'job_listings.category',
+            'job_listings.experience', 'job_listings.category', 'job_listings.category_id',
+            'job_listings.location_id', 'job_listings.salary_min', 'job_listings.salary_max',
+            'job_listings.currency', 'job_listings.salary_period',
             'job_listings.created_at', 'job_listings.deleted_at',
         ]);
+    }
+
+    public function hasStructuredSalaryData(): bool
+    {
+        foreach (['salary_min', 'salary_max', 'currency', 'salary_period'] as $field) {
+            if (($this->getAttributes()[$field] ?? null) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function compensationLabel(): string
+    {
+        $values = $this->getAttributes();
+        $min = $values['salary_min'] ?? null;
+        $max = $values['salary_max'] ?? null;
+        $currency = $values['currency'] ?? null;
+        $period = $values['salary_period'] ?? null;
+
+        if (is_numeric($min) && is_numeric($max) && $min >= 0 && $max >= $min
+            && is_string($currency) && preg_match('/^[A-Z]{3}$/D', $currency)
+            && is_string($period) && SalaryPeriod::tryFrom($period)) {
+            $range = number_format((float) $min, 2);
+            if ((float) $max !== (float) $min) {
+                $range .= ' – '.number_format((float) $max, 2);
+            }
+
+            return $currency.' '.$range.' / '.$period;
+        }
+
+        return number_format($this->salary).' (legacy units unspecified)';
     }
 
     public function scopeForExperience(Builder $query, ExperienceLevel|string $level): Builder
@@ -130,10 +176,12 @@ class Job extends Model
                 $query->where(function (Builder $query) use ($search) {
                     $query->where('title', 'like', "%{$search}%")
                         ->orWhere('description', 'like', "%{$search}%")
-                        ->orWhereHas('employer', fn (Builder $employer) =>
-                            $employer->where('company_name', 'like', "%{$search}%"));
+                        ->orWhereHas('company', fn (Builder $employer) =>
+                            $employer->where('name', 'like', "%{$search}%"));
                 });
             })
+            ->when(isset($filters['min_salary']) || isset($filters['max_salary']), fn (Builder $query) =>
+                $query->whereNull('salary_min')->whereNull('salary_max')->whereNull('currency')->whereNull('salary_period'))
             ->when(isset($filters['min_salary']), fn (Builder $query) =>
                 $query->where('salary', '>=', $filters['min_salary']))
             ->when(isset($filters['max_salary']), fn (Builder $query) =>
@@ -141,7 +189,10 @@ class Job extends Model
             ->when($filters['experience'] ?? null, fn (Builder $query, $level) =>
                 $query->forExperience($level))
             ->when($filters['category'] ?? null, fn (Builder $query, $category) =>
-                $query->where('category', $category));
+                $query->where(function (Builder $q) use ($category) {
+                    $q->whereHas('categoryRecord', fn (Builder $record) => $record->where('name', $category))
+                        ->orWhere(fn (Builder $legacy) => $legacy->whereNull('category_id')->where('category', $category));
+                }));
     }
 
     public function hasUserApplied( User|int $user ) : bool {

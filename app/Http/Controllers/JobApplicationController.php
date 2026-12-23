@@ -17,7 +17,7 @@ class JobApplicationController extends Controller
     public function create(Job $job)
     {
         $this->authorize("apply", $job); 
-        $job->loadMissing("employer");
+        $job->loadMissing(['company', 'categoryRecord', 'locationRecord']);
         return view("job_application.create", ["job" => $job]);
     }
 

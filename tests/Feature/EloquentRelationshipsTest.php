@@ -147,8 +147,8 @@ class EloquentRelationshipsTest extends TestCase
     private function jobFor(Company $company, User $creator): Job
     {
         return Job::factory()
-            ->for(Employer::factory()->for(User::factory()))
             ->create([
+                'employer_id' => null,
                 'company_id' => $company->id,
                 'created_by' => $creator->id,
             ]);

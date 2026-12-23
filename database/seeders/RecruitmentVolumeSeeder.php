@@ -49,7 +49,7 @@ class RecruitmentVolumeSeeder extends Seeder
             foreach (User::factory()->count(2)->state(fn () => ['email' => Str::uuid().'@example.test'])->create() as $recruiter) {
                 $company->users()->attach($recruiter->id, ['role' => 'recruiter', 'status' => 'active']);
             }
-            $employer = Employer::factory()->for($owner)->create(['company_name' => $company->name]);
+            $employer = Employer::factory()->for($owner)->create(['company_name' => $company->name, 'company_id' => $company->id]);
             $employers[] = [$company->id, $owner->id, $employer->id];
         }
 

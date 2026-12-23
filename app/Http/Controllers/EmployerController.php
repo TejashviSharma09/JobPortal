@@ -2,48 +2,52 @@
 
 namespace App\Http\Controllers;
 
+use App\Enums\MembershipRole;
+use App\Enums\MembershipStatus;
 use App\Http\Requests\StoreEmployerRequest;
-use App\Models\Employer;
-use Illuminate\Http\Request;
-use Illuminate\Database\UniqueConstraintViolationException;
+// use App\Models\Employer;
+// use Illuminate\Http\Request;
+// use Illuminate\Database\UniqueConstraintViolationException;
+use App\Models\Company;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
 
 class EmployerController extends Controller
 {
     
     // create the controller constructor to enforce the policy 
     public function __construct() {
-        $this->authorizeResource(Employer::class, "employer"); 
+        // $this->authorizeResource(Employer::class, "employer"); 
     }
 
     public function create()
     {
-        return view("employer.create"); 
+        $this->authorize('create', Company::class);
+
+        return view('employer.create');
     }
 
     public function store(StoreEmployerRequest $request)
     {
-        // auth()->user()->employer()->create(
-        //     $request->validate([
-        //         "company_name" => "required|min:3|unique:employers,company_name",
-        //     ])
-        // );
+        $this->authorize('create', Company::class);
 
-        // $request->user()->employer()->create(
-        //     $request->validated()
-        // );
-        try {
-            $request->user()->employer()->create($request->validated());
-        } catch (UniqueConstraintViolationException $exception) {
-            if ($request->user()->employer()->exists()) {
-                return redirect()->route('jobs.index')
-                    ->with('error', 'Your employer account already exists.');
-            }
+        // An independent new company, never join an existing one by name.
+        $company = DB::transaction(function () use ($request) {
+            $company = Company::create([
+                'name' => $request->validated('company_name'),
+                'slug' => 'company-'.Str::uuid(),
+            ]);
+            $company->users()->attach($request->user()->id, [
+                'role' => MembershipRole::Owner->value,
+                'status' => MembershipStatus::Active->value,
+            ]);
 
-            throw $exception;
-        }
+            return $company;
+        });
 
-        return redirect()->route("jobs.index")
-            ->with("succcess", "Your employer account was created."); 
+        return redirect()->route('employer-job-post.index', ['company_id' => $company->id])
+            ->with('success', 'Your company was created.');
     }
 
     

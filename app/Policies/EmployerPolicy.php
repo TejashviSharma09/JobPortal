@@ -29,7 +29,8 @@ class EmployerPolicy
      */
     public function create(User $user): bool
     {
-        return null === $user->employer;
+        // return null === $user->employer;
+        return false; // Legacy records are retained for migration only.
     }
 
     /**
@@ -37,7 +38,8 @@ class EmployerPolicy
      */
     public function update(User $user, Employer $employer): bool
     {
-        return $employer->user_id === $user->id;
+        // return $employer->user_id === $user->id;
+        return false;
     }
 
     /**

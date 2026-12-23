@@ -13,47 +13,14 @@ class JobController extends Controller
      */
     public function index(JobFilterRequest $request)
     {   
-        $this->authorize('viewAny', Job::class); 
-
-        // $jobs = Job::query();
-        // $jobs
-        // ->when(request("search"), function($query){
-        //     // $query->where("title", "like", "%".request("search")."%")
-        //     // ->orWhere("description", "like", "%".request("search")."%");
-        //     $query->where(function($query){
-        //         $query->where("title", "like", "%".request("search")."%")
-        //         ->orWhere("description", "like", "%".request("search")."%");
-        //     }); 
-        // })
-        // ->when(request("min_salary"), function($query) {
-        //     $query->where("salary", ">=", request("min_salary"));
-        // })
-        // ->when(request("max_salary"), function($query) {
-        //     $query->where("salary", "<=", request("max_salary"));
-        // })->when(request("experience"), function($query) {
-        //     $query->where("experience", request("experience"));
-        // })->when(request("category"), function($query) {
-        //     $query->where("category", request("category"));
-        // });
-
-        // $filters = request()->only("search", "min_salary", "max_salary", "experience", "category");
-        // $jobs = Job::query()->filter($filters);
-        // $jobs = Job::with("employer")->filter($filters);
-        // $jobs = Job::with("employer")
-        //     ->filter($request->validated());
-
+        $this->authorize('viewAny', Job::class);
+        $filters = $request->validated();
+ 
         // dd($jobs->get());
         // return view("jobs.index", ["jobs" => $jobs->get()]);
-
-        $filters = $request->validated();
-        // $jobs = Job::with('employer')
-        $jobs = Job::query()->cardColumns()
-            ->with('employer:id,company_name,user_id')
-            ->filter($filters)
-            ->latest()
-            ->orderByDesc('id')
-            ->paginate(15)
-            ->appends($filters);
+        $jobs = Job::query()->tenantResolved()->cardColumns()
+            ->with(['company:id,name', 'categoryRecord:id,name', 'locationRecord:id,country_code,region,city'])
+            ->filter($filters)->latest()->orderByDesc('id')->paginate(15)->appends($filters);
         
         return view('jobs.index', compact('jobs'));
         
@@ -64,26 +31,13 @@ class JobController extends Controller
      */
     public function show(Job $job)
     {
-        $this->authorize('view', $job); 
-        
-        /*
-        // return view("jobs.show", compact("job"));
-        return view("jobs.show", [
-            // "job" => $job->load("employer"), 
-            "job" => $job->load("employer.jobs"), 
-        ]);
-        */
+        abort_unless(Job::tenantResolved()->whereKey($job->id)->exists(), 404);
+        $this->authorize('view', $job);
+        $job->load(['company', 'categoryRecord', 'locationRecord']);
+        $relatedJobs = $job->company->jobs()->tenantResolved()->cardColumns()
+            ->where('job_listings.id', '!=', $job->id)->latest()->orderByDesc('id')->limit(5)->get();
 
-        // $job->load("employer"); 
-        $job->loadMissing("employer"); 
-        $relatedJobs = $job->employer->jobs()
-        ->where('id', '!=', $job->id)
-        ->latest()
-        ->orderByDesc('id')
-        ->limit(5)
-        ->get(['id', 'title', 'salary', 'created_at']);
-
-    return view('jobs.show', compact('job', 'relatedJobs'));
+        return view('jobs.show', compact('job', 'relatedJobs'));
     }
 
 }

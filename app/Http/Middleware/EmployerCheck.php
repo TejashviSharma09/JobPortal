@@ -6,6 +6,8 @@ use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
+// No longer user due to architectural changes from employer to company
+ 
 class EmployerCheck
 {
     /**

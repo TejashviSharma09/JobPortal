@@ -64,12 +64,12 @@ class JobApplicationPolicy
         return false;
     }
 
-    public function downloadCv(User $user, JobApplication $jobApplication) : bool {
-        return filled($jobApplication->cv_path)
-            && $jobApplication->job()
-                ->withTrashed()
-                ->whereHas("employer", fn ($query) => $query->where("user_id", $user->id)
-                )
-                ->exists(); 
+    public function downloadCv(User $user, JobApplication $jobApplication): bool
+    {
+        return $user->hasVerifiedEmail()
+            && filled($jobApplication->cv_path)
+            && $jobApplication->job()->tenantResolved()
+                ->whereHas('company.memberships', fn ($membership) =>
+                    $membership->recruiting()->where('user_id', $user->id))->exists();
     }
 }

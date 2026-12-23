@@ -3,19 +3,44 @@
 namespace App\Services;
 
 use App\Models\Company;
+use App\Models\Job;
+use Illuminate\Contracts\Pagination\CursorPaginator;
 use App\Models\User;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Gate;
 
 class CompanyRecruitmentQueries
 {
-    public function jobs(User $actor, Company $company): LengthAwarePaginator
+
+    // Explicit selection is authorized every time; no ambient session tenant is trusted.
+    public function selectCompany(User $actor, mixed $id = null): ?Company
+    {
+        $companies = $actor->activeRecruitingCompanies();
+
+        if ($id !== null && $id !== '') {
+            abort_unless(is_scalar($id) && ctype_digit((string) $id) && (int) $id > 0, 403);
+            $company = $companies->whereKey((int) $id)->first();
+            abort_unless($company, 403);
+            Gate::forUser($actor)->authorize('viewRecruitment', $company);
+
+            return $company;
+        }
+
+        $options = $companies->limit(2)->get();
+
+        return $options->count() === 1 ? $options->first() : null;
+    }
+
+    public function jobs(User $actor, Company $company, int $perPage = 15): LengthAwarePaginator
     {
         Gate::forUser($actor)->authorize('viewRecruitment', $company);
 
         return $company->jobs()
+            ->tenantResolved()
+            ->cardColumns()
             ->withTrashed()
             ->with([
+                'company:id,name',
                 'creator:id,name',
                 'categoryRecord:id,name',
                 'locationRecord:id,country_code,region,city',
@@ -23,7 +48,18 @@ class CompanyRecruitmentQueries
             ->withCount('jobApplications')
             ->latest('job_listings.created_at')
             ->orderByDesc('job_listings.id')
-            ->paginate(15);
+            ->paginate($perPage);
+    }
+
+    public function jobApplications(User $actor, Job $job): CursorPaginator
+    {
+        Gate::forUser($actor)->authorize('viewApplications', $job);
+
+        return $job->jobApplications()
+            ->select(['id', 'job_id', 'user_id', 'expected_salary', 'expected_salary_amount', 'expected_salary_currency', 'expected_salary_period', 'cv_path', 'created_at'])
+            ->with('user:id,name')
+            ->orderByDesc('id')
+            ->cursorPaginate(10);
     }
 
     public function applications(
