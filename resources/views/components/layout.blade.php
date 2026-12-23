@@ -68,6 +68,7 @@
                             Sign In
                         </a>
                     </li>
+                    <li><a href="{{ route('register') }}">Register</a></li>
                 @endauth
 
             </ul>
@@ -90,6 +91,15 @@
                 <p>{{ session("error") }}</p>
             </div>
         @endif 
+
+        @auth
+            @unless(auth()->user()->hasVerifiedEmail() || request()->routeIs('verification.*'))
+                <div class="my-4 rounded-md bg-amber-100 p-4 text-sm text-amber-900">
+                    <a class="underline" href="{{ route('verification.notice') }}">Verify your email</a>
+                    to access recruitment features.
+                </div>
+            @endunless
+        @endauth
         
 
         {{ $slot }}

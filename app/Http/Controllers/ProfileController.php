@@ -9,6 +9,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Password;
+use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use Illuminate\Validation\ValidationException;
 
 class ProfileController extends Controller
@@ -28,6 +30,7 @@ class ProfileController extends Controller
     {
         $newPath = null;
         $oldPath = null;
+        $emailChanged = false;
 
         try {
             if ($request->hasFile('avatar')) {
@@ -38,12 +41,13 @@ class ProfileController extends Controller
             }
 
             DB::transaction(function () use (
-                $request, $newPath, &$oldPath
+                $request, $newPath, &$oldPath, &$emailChanged 
             ) {
                 $user = User::query()
                     ->lockForUpdate()
                     ->findOrFail($request->user()->id);
 
+                $previousIdentity = clone $user;
                 $user->fill($request->safe()->only([
                     'name', 'email', 'phone', 'bio',
                 ]));
@@ -57,7 +61,11 @@ class ProfileController extends Controller
                         ]);
                     }
 
+                    // Email-keyed reset tokens must not survive reassignment of either address.
+                    Password::broker()->deleteToken($previousIdentity);
+                    Password::broker()->deleteToken($user);
                     $user->email_verified_at = null;
+                    $emailChanged = true;
                 }
 
                 if ($newPath) {
@@ -75,6 +83,22 @@ class ProfileController extends Controller
         }
 
         $this->cleanupAvatar($oldPath);
+
+        if ($emailChanged) {
+            $user = $request->user()->refresh();
+
+            try {
+                $user->sendEmailVerificationNotification();
+            } catch (TransportExceptionInterface $exception) {
+                report($exception);
+
+                return redirect()->route('verification.notice')
+                    ->with('error', 'Email changed, but the verification link could not be sent. Please resend it.');
+            }
+
+            return redirect()->route('verification.notice')
+                ->with('success', 'Email changed. Verify your new email address.');
+        }
 
         return back()->with(
             'success',

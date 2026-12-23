@@ -20,11 +20,11 @@
                 <div>
                     <div class="flex items-center space-x-2">
                         <input type="checkbox" class="rounded-sm border border-slate-400" name="remember" id="remember" value="1">
-                        <label for="remember">Remeber me</label>
+                        <label for="remember">Remember me</label>
                     </div>
                 </div>
                 <div>
-                    <a href="#" class="text-indigo-600 hover:underline">
+                    <a href="{{ route('password.request') }}" class="text-indigo-600 hover:underline">
                         Forget password?
                     </a>
                 </div>
@@ -35,5 +35,9 @@
             </x-button>
 
         </form>
+
+        <p class="mt-6 text-center text-sm">
+            New here? <a class="text-indigo-600 hover:underline" href="{{ route('register') }}">Create an account</a>
+        </p>
     </x-card>
 </x-layout>

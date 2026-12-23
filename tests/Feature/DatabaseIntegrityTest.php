@@ -172,7 +172,7 @@ class DatabaseIntegrityTest extends TestCase
             $this->markTestSkipped('SQLite transactional migration test; verify MySQL rollout on a disposable clone.');
         }
 
-        $migration = require database_path('migrations/2026_12_22_190001_enforce_unique_job_applications.php');
+        $migration = require database_path('migrations/2026_12_22_173801_enforce_unique_job_applications.php');
         $application = JobApplication::factory()->create();
         $migration->down();
         $duplicateId = DB::table('job_applications')->insertGetId([

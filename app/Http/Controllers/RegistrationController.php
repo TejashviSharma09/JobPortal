@@ -1,0 +1,61 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Requests\RegisterRequest;
+use App\Models\User;
+use Illuminate\Auth\Events\Registered;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Password;
+use Illuminate\Validation\ValidationException;
+use Illuminate\View\View;
+use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
+
+class RegistrationController extends Controller
+{
+    public function create(): View
+    {
+        return view('auth.register');
+    }
+
+    public function store(RegisterRequest $request): RedirectResponse
+    {
+        try {
+            // Never accept roles, memberships, verification status or IDs from the request.
+            $user = DB::transaction(function () use ($request) {
+                $data = $request->safe()->only(['name', 'email', 'password']);
+                // Always hash raw input, even if it resembles a valid password hash.
+                $data['password'] = Hash::make($data['password']);
+                $user = User::create($data);
+                // Do not inherit an abandoned token associated with a reused email.
+                Password::broker()->deleteToken($user);
+
+                return $user;
+            });
+        } catch (UniqueConstraintViolationException $exception) {
+            if (User::where('email', $request->validated('email'))->exists()) {
+                throw ValidationException::withMessages(['email' => 'This email is already registered.']);
+            }
+
+            throw $exception;
+        }
+
+        Auth::login($user);
+        $request->session()->regenerate();
+
+        try {
+            event(new Registered($user));
+        } catch (TransportExceptionInterface $exception) {
+            report($exception);
+
+            return redirect()->route('verification.notice')
+                ->with('error', 'Your account was created, but the verification email could not be sent. Please resend it.');
+        }
+
+        return redirect()->route('verification.notice');
+    }
+}

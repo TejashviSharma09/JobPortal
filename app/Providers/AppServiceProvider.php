@@ -26,7 +26,7 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
 
-        // Fail fast on accidental N+1 queries in development and tests.
+        // Fail fast on accidental N1 queries in development and tests.
         Model::preventLazyLoading($this->app->environment(['local', 'testing']));
 
         RateLimiter::for("login", function(Request $request) {
@@ -39,5 +39,25 @@ class AppServiceProvider extends ServiceProvider
                     Limit::perMinute(5)->by("login:".hash("sha256", "{$email}|{$request->ip()}"))
                 ];
         }); 
+
+        RateLimiter::for('registration', fn (Request $request) =>
+            Limit::perMinute(5)->by('registration:'.$request->ip()));
+
+        foreach (['password-email' => [10, 3], 'password-reset' => [20, 5]] as $name => [$ipLimit, $emailLimit]) {
+            RateLimiter::for($name, function (Request $request) use ($name, $ipLimit, $emailLimit) {
+                $email = $request->input('email');
+                $email = is_string($email) ? Str::lower(trim($email)) : '';
+
+                return [
+                    Limit::perMinute($ipLimit)->by($name.':ip:'.$request->ip()),
+                    Limit::perMinute($emailLimit)->by($name.':email:'.hash('sha256', $email)),
+                ];
+            });
+        }
+
+        RateLimiter::for('verification-link', fn (Request $request) =>
+            Limit::perMinute(10)->by('verification-link:'.$request->user()->id));
+        RateLimiter::for('verification-resend', fn (Request $request) =>
+            Limit::perMinute(3)->by('verification-resend:'.$request->user()->id));
     }
 }

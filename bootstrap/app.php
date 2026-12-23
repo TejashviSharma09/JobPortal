@@ -11,10 +11,15 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // Restrict password-reset and verification link hosts to the canonical APP_URL.
+        $middleware->trustHosts(at: fn () => [
+            '^'.preg_quote((string) parse_url(config('app.url'), PHP_URL_HOST), '/').'$',
+        ], subdomains: false);
+
         $middleware->alias([
             "employer-check" => App\Http\Middleware\EmployerCheck::class, 
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        //
+        $exceptions->dontFlash(['token']);
     })->create();

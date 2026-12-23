@@ -1,5 +1,9 @@
 <?php
 
+use App\Http\Controllers\RegistrationController;
+use App\Http\Controllers\EmailVerificationController;
+use App\Http\Controllers\PasswordResetController;
+
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CvDownloadController;
 use App\Http\Controllers\EmployerController;
@@ -24,36 +28,52 @@ Route::middleware("guest")->group(function() {
     Route::post('auth', [AuthController::class, 'store'])
         ->middleware('throttle:login')
         ->name('auth.store');
+    
+    Route::get('register', [RegistrationController::class, 'create'])->name('register');
+    Route::post('register', [RegistrationController::class, 'store'])
+        ->middleware('throttle:registration')->name('register.store');
+
+    Route::get('forgot-password', [PasswordResetController::class, 'request'])->name('password.request');
+    Route::post('forgot-password', [PasswordResetController::class, 'email'])
+        ->middleware('throttle:password-email')->name('password.email');
+    Route::get('reset-password/{token}', [PasswordResetController::class, 'edit'])->name('password.reset');
+    Route::post('reset-password', [PasswordResetController::class, 'update'])
+        ->middleware('throttle:password-reset')->name('password.update');
+    
 });
 
-Route::middleware("auth")->group(function() {
-    Route::delete("logout", fn() => to_route("auth.destroy"));  // Security POV: must be 'delete' verb and not 'get' 
+// Route::middleware("auth")->group(function() {
+Route::middleware(["auth", "auth.session"])->group(function() {
+    // Route::delete("logout", fn() => to_route("auth.destroy"));  // Security POV: must be 'delete' verb and not 'get' 
+    Route::delete("logout", [AuthController::class, "destroy"])->name("logout");
     // Route::delete("auth", "AuthController@destroy");
     Route::delete("auth", [AuthController::class, "destroy"])->name("auth.destroy");
 
-    Route::resource("job.application", JobApplicationController::class)->only("create", "store");
+    Route::middleware('verified')->group(function () {
+        Route::resource("job.application", JobApplicationController::class)->only("create", "store");
 
-    Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy"); 
+        Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy"); 
 
-    Route::resource("employer", EmployerController::class)->only("create", "store"); 
-    Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
+        Route::resource("employer", EmployerController::class)->only("create", "store"); 
+        Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
 
-    Route::middleware('employer-check')
-        ->resource("employer-job-post", EmployerJobPostController::class)
-        ->except("show"); 
-    
-    Route::get(
-            'employer-job-post/{job}/applications',
-            [EmployerJobPostController::class, 'applications']
-        )
-        ->middleware('employer-check')
-        ->withTrashed()
-        ->name('employer-job-post.applications');
-    
-    Route::patch('employer-job-post/{job}/restore', [EmployerJobPostController::class, 'restore'])
-        ->middleware('employer-check')
-        ->withTrashed()
-        ->name('employer-job-post.restore');
+        Route::middleware('employer-check')
+            ->resource("employer-job-post", EmployerJobPostController::class)
+            ->except("show"); 
+        
+        Route::get(
+                'employer-job-post/{job}/applications',
+                [EmployerJobPostController::class, 'applications']
+            )
+            ->middleware('employer-check')
+            ->withTrashed()
+            ->name('employer-job-post.applications');
+        
+        Route::patch('employer-job-post/{job}/restore', [EmployerJobPostController::class, 'restore'])
+            ->middleware('employer-check')
+            ->withTrashed()
+            ->name('employer-job-post.restore');
+    });
 
     Route::controller(ProfileController::class)
         ->prefix('profile')
