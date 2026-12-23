@@ -99,9 +99,13 @@ class EmployerJobPostController extends Controller
 
     public function restore(Job $job)
     {
-        $this->authorize('restore', $job);
-
-        $job->restore();
+        // $this->authorize('restore', $job);
+        // $job->restore();
+        DB::transaction(function () use ($job) {
+            $job = Job::withTrashed()->lockForUpdate()->findOrFail($job->id);
+            $this->authorize('restore', $job);
+            $job->restore();
+        });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $job->company_id])
             ->with('success', 'Job restored.');
@@ -112,9 +116,13 @@ class EmployerJobPostController extends Controller
      */
     public function destroy(Job $employerJobPost)
     {
-        $this->authorize('delete', $employerJobPost); 
-
-        $employerJobPost->delete(); 
+        // $this->authorize('delete', $employerJobPost); 
+        // $employerJobPost->delete(); 
+        DB::transaction(function () use ($employerJobPost) {
+            $job = Job::query()->lockForUpdate()->findOrFail($employerJobPost->id);
+            $this->authorize('delete', $job);
+            $job->delete();
+        });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
             ->with('success', 'Job deleted.');

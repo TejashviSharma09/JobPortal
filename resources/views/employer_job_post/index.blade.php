@@ -1,8 +1,7 @@
 <x-layout>
     <x-breadcrumbs class="mb-4" :links="['My Jobs' => '#']" />
 
-    <div class="mb-8 text-right">
-        <div class="mb-8 flex items-center justify-between">
+    <div class="mb-8 flex items-center justify-between">
         <div>
             <h1 class="text-xl font-semibold">{{ $company->name }}</h1>
             <a class="text-sm text-indigo-600 underline" href="{{ route('recruiting-companies.index') }}">Switch company</a>

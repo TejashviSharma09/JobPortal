@@ -57,7 +57,7 @@ class MigrateLegacyCompanyOwnership extends Command
                 });
                 $this->line("Employer {$row->id}: {$result[1]}");
                 if (!$result[0]) {
-                    $unresolved;
+                    $unresolved++;
                 }
             }
         });

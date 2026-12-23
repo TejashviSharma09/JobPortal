@@ -13,7 +13,7 @@ class JobApplicationPolicy
      */
     public function viewAny(User $user): bool
     {
-        return true;
+        return $user->hasVerifiedEmail();
     }
 
     /**
@@ -45,7 +45,7 @@ class JobApplicationPolicy
      */
     public function delete(User $user, JobApplication $jobApplication): bool
     {
-        return $user->id === $jobApplication->user_id;
+        return $user->hasVerifiedEmail() && $user->id === $jobApplication->user_id;
     }
 
     /**

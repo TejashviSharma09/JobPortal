@@ -42,7 +42,7 @@ class MyJobApplicationController extends Controller
                     // ->paginate(15);
                     ->select(['id', 'user_id', 'job_id', 'expected_salary', 'expected_salary_amount', 'expected_salary_currency', 'expected_salary_period', 'created_at'])
                     ->with([
-                        'job' => fn ($query) => $query->cardColumns()
+                        'job' => fn ($query) => $query->tenantResolved()->cardColumns()
                             ->withCount('jobApplications')
                             ->withAvg([
                                 'jobApplications' => fn ($applications) => 
@@ -74,10 +74,14 @@ class MyJobApplicationController extends Controller
         // dd($jobApplication);
         // dd($myJobApplication);
 
-        $this->authorize("delete", $myJobApplication); 
+        $path = DB::transaction(function () use ($myJobApplication) {
+            $application = JobApplication::query()->lockForUpdate()->findOrFail($myJobApplication->id);
+            $this->authorize('delete', $application);
+            $application->delete();
+            return $application->cv_path;
+        });
 
-        $myJobApplication->delete();
-        $cvStorage->cleanup($myJobApplication->cv_path);
+        $cvStorage->cleanup($path);
 
         return redirect()->back()->with([
             "success" => "Job application removed."

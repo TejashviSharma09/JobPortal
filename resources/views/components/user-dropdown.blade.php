@@ -90,6 +90,14 @@
 
         </div>
 
+        @can('access-platform-admin')
+            <div class="border-t border-slate-200 py-1">
+                <x-dropdown-link :href="route('platform-admin.index')" :active="request()->routeIs('platform-admin.*')">
+                    Platform administration
+                </x-dropdown-link>
+            </div>
+        @endcan
+
         {{-- Logout --}}
         <div class="border-t border-slate-200 py-1">
             <form

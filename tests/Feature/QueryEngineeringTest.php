@@ -19,7 +19,7 @@ class QueryEngineeringTest extends TestCase
     public function test_public_page_loads_one_company_query_and_only_card_fields(): void
     {
         $this->withoutVite();
-        for ($i = 0; $i < 3; $i) {
+        for ($i = 0; $i < 3; $i++) {
             $employer = Employer::factory()->for(User::factory())->create();
             Job::factory()->count(5)->for($employer)->create(['category' => 'IT']);
         }
@@ -56,7 +56,7 @@ class QueryEngineeringTest extends TestCase
         $anotherJob = Job::factory()->for($employer)->create();
 
         $ids = [];
-        for ($i = 0; $i < 22; $i) {
+        for ($i = 0; $i < 22; $i++) {
             $ids[] = JobApplication::factory()->for($job)->for(User::factory())->create()->id;
         }
         JobApplication::factory()->for($anotherJob)->for(User::factory())->create();

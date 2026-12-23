@@ -43,7 +43,8 @@ class User extends Authenticatable implements MustVerifyEmail
     protected $hidden = [
         'password',
         'remember_token',
-        "avatar_path"
+        "avatar_path", 
+        "is_platform_admin"
     ];
 
     protected static function booted(): void
@@ -111,6 +112,7 @@ class User extends Authenticatable implements MustVerifyEmail
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            "is_platform_admin" => "boolean"
         ];
     }
 

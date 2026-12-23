@@ -15,6 +15,7 @@ class CompanyRecruitmentQueries
     // Explicit selection is authorized every time; no ambient session tenant is trusted.
     public function selectCompany(User $actor, mixed $id = null): ?Company
     {
+        abort_unless($actor->hasVerifiedEmail(), 403);
         $companies = $actor->activeRecruitingCompanies();
 
         if ($id !== null && $id !== '') {
@@ -28,7 +29,14 @@ class CompanyRecruitmentQueries
 
         $options = $companies->limit(2)->get();
 
-        return $options->count() === 1 ? $options->first() : null;
+        if ($options->count() !== 1) {
+            return null;
+        }
+
+        $company = $options->first();
+        Gate::forUser($actor)->authorize('viewRecruitment', $company);
+
+        return $company;
     }
 
     public function jobs(User $actor, Company $company, int $perPage = 15): LengthAwarePaginator

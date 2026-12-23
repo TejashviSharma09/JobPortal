@@ -2,7 +2,9 @@
 
 namespace App\Providers;
 
+use App\Models\User;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
@@ -28,6 +30,11 @@ class AppServiceProvider extends ServiceProvider
 
         // Fail fast on accidental N1 queries in development and tests.
         Model::preventLazyLoading($this->app->environment(['local', 'testing']));
+
+        // No global Gate::before bypass: platform privileges never imply company access.
+        Gate::define('access-platform-admin', fn (User $user): bool =>
+            $user->hasVerifiedEmail() && User::query()->whereKey($user->id)
+                ->where('is_platform_admin', true)->whereNotNull('email_verified_at')->exists());
 
         RateLimiter::for("login", function(Request $request) {
                 $email = $request->input("email"); 

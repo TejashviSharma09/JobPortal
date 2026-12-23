@@ -41,7 +41,7 @@ class IdentityBaselineTest extends TestCase
         Notification::fake();
 
         $this->post(route('register.store'), $this->registration([
-            'role' => 'admin', 'is_admin' => true, 'company_id' => 999,
+            'role' => 'admin', 'is_admin' => true, 'is_platform_admin' => true, 'company_id' => 999,
             'user_id' => 999, 'email_verified_at' => now()->toDateTimeString(),
         ]))->assertRedirect(route('verification.notice'));
 
@@ -49,6 +49,7 @@ class IdentityBaselineTest extends TestCase
         $this->assertAuthenticatedAs($user);
         $this->assertTrue(Hash::check('long-test-password', $user->password));
         $this->assertNull($user->email_verified_at);
+        $this->assertFalse($user->is_platform_admin);
         $this->assertDatabaseCount('employers', 0);
         $this->assertDatabaseCount('company_memberships', 0);
         Notification::assertSentTo($user, VerifyEmail::class);
@@ -150,7 +151,7 @@ class IdentityBaselineTest extends TestCase
         $user = User::factory()->unverified()->create();
         $this->actingAs($user);
 
-        for ($i = 0; $i < 3; $i) {
+        for ($i = 0; $i < 3; $i++) {
             $this->post(route('verification.send'))->assertRedirect();
         }
 
@@ -265,7 +266,7 @@ class IdentityBaselineTest extends TestCase
     public function test_password_reset_request_is_throttled(): void
     {
         Notification::fake();
-        for ($i = 0; $i < 3; $i) {
+        for ($i = 0; $i < 3; $i++) {
             $this->post(route('password.email'), ['email' => 'unknown@example.test'])->assertRedirect();
         }
         $this->post(route('password.email'), ['email' => 'unknown@example.test'])->assertTooManyRequests();

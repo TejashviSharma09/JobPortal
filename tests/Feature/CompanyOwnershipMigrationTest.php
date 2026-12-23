@@ -134,8 +134,8 @@ class CompanyOwnershipMigrationTest extends TestCase
             'currency' => 'INR', 'salary_period' => 'monthly', 'salary_max' => '75000.50'];
 
         $this->post(route('employer-job-post.store'), $payload)->assertForbidden();
-        $this->post(route('employer-job-post.store'), $payload  ['company_id' => $foreign->id])->assertForbidden();
-        $this->post(route('employer-job-post.store'), $payload  [
+        $this->post(route('employer-job-post.store'), $payload + ['company_id' => $foreign->id])->assertForbidden();
+        $this->post(route('employer-job-post.store'), $payload + [
             'company_id' => $a->id, 'created_by' => 999, 'employer_id' => 999, 'role' => 'owner',
         ])->assertRedirect(route('employer-job-post.index', ['company_id' => $a->id]));
 
@@ -148,7 +148,7 @@ class CompanyOwnershipMigrationTest extends TestCase
         $this->assertNotNull($job->category_id);
         $this->get(route('employer-job-post.index', ['company_id' => $a->id]))->assertOk()->assertSee($job->title);
         $this->get(route('employer-job-post.index', ['company_id' => $b->id]))->assertOk()->assertDontSee($job->title);
-        $this->put(route('employer-job-post.update', $job), ['company_id' => $b->id]  $payload)->assertForbidden();
+        $this->put(route('employer-job-post.update', $job), ['company_id' => $b->id] + $payload)->assertForbidden();
         $this->assertSame($a->id, $job->fresh()->company_id);
     }
 

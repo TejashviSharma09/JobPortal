@@ -63,7 +63,7 @@ class AuditRecruitmentIntegrity extends Command
                 ->whereNotNull('c.'.$column)->whereNull('p.id')->count();
             if ($count > 0) {
                 $this->error("Orphaned {$child}.{$column}: {$count}");
-                $orphans = $count;
+                $orphans += $count;
             }
         }
 
@@ -72,7 +72,7 @@ class AuditRecruitmentIntegrity extends Command
                 ->whereNotNull('e.company_id')->whereNull('c.id')->count();
             if ($mappingOrphans) {
                 $this->error("Orphaned employers.company_id: {$mappingOrphans}");
-                $orphans = $mappingOrphans;
+                $orphans += $mappingOrphans;
             }
         }
 

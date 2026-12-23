@@ -6,6 +6,7 @@ use App\Models\Company;
 use App\Models\User;
 use App\Models\Job;
 use Illuminate\Auth\Access\Response;
+use Illuminate\Support\Facades\Gate;
 
 class JobPolicy
 {
@@ -19,7 +20,7 @@ class JobPolicy
 
     public function viewAnyEmployer(User $user): bool
     {
-        return $user->activeRecruitingCompanies()->exists();
+        return $user->hasVerifiedEmail() && $user->activeRecruitingCompanies()->exists();
     }
 
     /**
@@ -28,7 +29,7 @@ class JobPolicy
     public function view(?User $user, job $job): bool
     {
         // return true;
-        return !$job->trashed() && Job::tenantResolved()->whereKey($job->id)->exists();;
+        return !$job->trashed() && Job::tenantResolved()->whereKey($job->id)->exists();
     }
 
     /**
@@ -36,8 +37,7 @@ class JobPolicy
      */
     public function create(User $user, Company $company): bool
     {
-        return $user->hasVerifiedEmail()
-            && $company->memberships()->recruiting()->where('user_id', $user->id)->exists();
+        return Gate::forUser($user)->allows('viewRecruitment', $company);
     }
 
     private function recruits(User $user, Job $job): bool {

@@ -57,6 +57,8 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         ->middleware('throttle:verification-resend')->name('verification.send');
 
     Route::middleware('verified')->group(function () {
+        Route::get('platform-admin', \App\Http\Controllers\PlatformAdminController::class)
+            ->middleware('can:access-platform-admin')->name('platform-admin.index');
         Route::resource("job.application", JobApplicationController::class)->only("create", "store");
 
         Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy"); 

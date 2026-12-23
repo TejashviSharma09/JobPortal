@@ -3,6 +3,19 @@
      :links="['My Job Applications' => '#']" />
 
     @forelse ($applications as $application) 
+        @if (!$application->job)
+            <x-card class="mb-4">
+                <p>Job details are currently unavailable. Your application is preserved.</p>
+                @can('delete', $application)
+                    <form action="{{ route('my-job-applications.destroy', $application) }}" method="POST">
+                        @csrf
+                        @method('DELETE')
+                        <x-button class="!bg-red-500 text-white">Cancel</x-button>
+                    </form>
+                @endcan
+            </x-card>
+            @continue
+        @endif
         <x-job-card :job="$application->job">
             <div class="flex items-center justify-between text-xs text-slate-500">
                 <div>
