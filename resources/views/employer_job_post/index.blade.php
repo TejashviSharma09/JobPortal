@@ -15,8 +15,46 @@
         <x-link-button :href="route('employer-job-post.create', ['company_id' => $company->id])">Add new</x-link-button>
     </div>
 
+    @error('status') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
+    @error('expires_at') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
+
     @forelse ( $jobs as $job ) 
         <x-job-card :$job>
+
+            <div class="mb-3 text-sm font-semibold">
+                {{ $job->effectiveStatus()->label() }}{{ $job->trashed() ? ' · Archived' : '' }}
+            </div>
+            @if($job->published_at)
+                <p class="text-xs text-slate-500">Published {{ $job->published_at->format('Y-m-d H:i') }} UTC</p>
+            @endif
+            @if($job->expires_at)
+                <p class="text-xs text-slate-500">Expires {{ $job->expires_at->format('Y-m-d H:i') }} UTC</p>
+            @endif
+            @if($job->closed_at)
+                <p class="text-xs text-slate-500">Closed {{ $job->closed_at->format('Y-m-d H:i') }} UTC</p>
+            @endif
+            @unless($job->trashed())
+                @if($job->effectiveStatus() === \App\Enums\JobStatus::Draft)
+                    <form class="my-3 flex flex-wrap items-end gap-2" method="POST" action="{{ route('employer-job-post.publish', $job) }}">
+                        @csrf
+                        @method('PATCH')
+                        <label class="text-xs">Optional expiry (UTC)
+                            <input class="block rounded border border-slate-300 p-1" type="datetime-local" name="expires_at">
+                        </label>
+                        <x-button>Publish</x-button>
+                    </form>
+                @elseif($job->effectiveStatus() === \App\Enums\JobStatus::Published)
+                    <div class="my-3 flex items-center gap-2">
+                        <x-link-button :href="route('jobs.show', $job)">View public job</x-link-button>
+                        <form method="POST" action="{{ route('employer-job-post.close', $job) }}">
+                            @csrf
+                            @method('PATCH')
+                            <x-button>Close</x-button>
+                        </form>
+                    </div>
+                @endif
+            @endunless
+
             <div class="mb-4 text-sm text-slate-500">
                 
                 {{ $job->job_applications_count }} Applications
@@ -42,7 +80,7 @@
                         @csrf
                         @method('DELETE')
 
-                        <x-button>Delete</x-button>
+                        <x-button>Archive</x-button>
                     </form>
                 @endif 
 

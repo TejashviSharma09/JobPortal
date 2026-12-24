@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\JobPostRequest;
+use App\Actions\JobLifecycle;
 use App\Models\Category;
 use App\Models\Job;
 use App\Models\Location;
@@ -66,7 +67,7 @@ class EmployerJobPostController extends Controller
         });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $company->id])
-            ->with('success', 'Job created successfully.');
+            ->with('success', 'Draft job created. Publish it when ready.');
     }
 
     public function edit(Job $employerJobPost)
@@ -97,14 +98,17 @@ class EmployerJobPostController extends Controller
             ->with('success', 'Job updated successfully.');
     }
 
-    public function restore(Job $job)
+    public function restore(Job $job, JobLifecycle $lifecycle)
     {
         // $this->authorize('restore', $job);
         // $job->restore();
-        DB::transaction(function () use ($job) {
+        DB::transaction(function () use ($job, $lifecycle) {
             $job = Job::withTrashed()->lockForUpdate()->findOrFail($job->id);
             $this->authorize('restore', $job);
-            $job->restore();
+            $lifecycle->retirePublicationForArchive($job, $job->deleted_at);
+            if (!$job->restore()) {
+                throw new \RuntimeException('Unable to restore job.');
+            }
         });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $job->company_id])
@@ -114,18 +118,21 @@ class EmployerJobPostController extends Controller
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(Job $employerJobPost)
+    public function destroy(Job $employerJobPost, JobLifecycle $lifecycle)
     {
         // $this->authorize('delete', $employerJobPost); 
         // $employerJobPost->delete(); 
-        DB::transaction(function () use ($employerJobPost) {
+        DB::transaction(function () use ($employerJobPost, $lifecycle) {
             $job = Job::query()->lockForUpdate()->findOrFail($employerJobPost->id);
             $this->authorize('delete', $job);
-            $job->delete();
+            $lifecycle->retirePublicationForArchive($job, now());
+            if (!$job->delete()) {
+                throw new \RuntimeException('Unable to archive job.');
+            }
         });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
-            ->with('success', 'Job deleted.');
+            ->with('success', 'Job archived.');
     }
 
     private function saveDetails(Job $job, JobPostRequest $request) : void {
@@ -161,6 +168,8 @@ class EmployerJobPostController extends Controller
             $job->salary_period = $data['salary_period'];
         }
 
-        $job->saveOrFail();
+        if (!$job->saveOrFail()) {
+            throw new \RuntimeException('Unable to save job.');
+        }
     }
 }

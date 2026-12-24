@@ -17,6 +17,7 @@
             @continue
         @endif
         <x-job-card :job="$application->job">
+            <p class="mb-2 text-sm font-medium">Job: {{ $application->job->effectiveStatus()->label() }}{{ $application->job->trashed() ? ' · Archived' : '' }}</p>
             <div class="flex items-center justify-between text-xs text-slate-500">
                 <div>
                     <div>

@@ -3,6 +3,7 @@
 namespace Database\Factories;
 
 use App\Enums\ExperienceLevel;
+use App\Enums\JobStatus;
 use App\Models\Job;
 use App\Models\Employer;
 use Illuminate\Database\Eloquent\Factories\Factory;
@@ -24,6 +25,14 @@ class JobFactory extends Factory
         });
     }
 
+    public function draft(): static
+    {
+        return $this->state(fn () => [
+            'status' => JobStatus::Draft, 'published_at' => null,
+            'closed_at' => null, 'expires_at' => null,
+        ]);
+    }
+
     /**
      * Define the model's default state.
      *
@@ -32,6 +41,9 @@ class JobFactory extends Factory
     public function definition(): array
     {
         return [
+            // Existing tests and demo fixtures represent publicly advertised jobs.
+            'status' => JobStatus::Published,
+            'published_at' => now(),
             'employer_id' => Employer::factory(),
             "title" => fake()->jobTitle,
             "description" => fake()->paragraphs(3, true),

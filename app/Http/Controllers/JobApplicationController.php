@@ -4,10 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\StoreJobApplicationRequest;
 use App\Models\Job;
+use App\Models\User;
 use App\Services\CvStorageService;
 use App\Services\ResumeStorageService;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class JobApplicationController extends Controller
@@ -42,16 +46,23 @@ class JobApplicationController extends Controller
         }
 
         try {
-            $application = $job->jobApplications()->make(['expected_salary' => $data['expected_salary']]);
-            $application->user()->associate($request->user());
-            $application->cv_path = $path;
-            if ($resume) {
-                $application->resume()->associate($resume);
-            }
-
-            if (!$application->save()) {
-                throw new \RuntimeException('Application could not be saved.');
-            }
+            // Storage happened before the lock. Recheck visibility at insertion
+            // so publication closure/archive cannot race an accepted submission.
+            DB::transaction(function () use ($job, $request, $resume, $data, $path) {
+                $lockedJob = Job::query()->lockForUpdate()->findOrFail($job->id);
+                $actor = User::findOrFail($request->user()->id);
+                abort_unless($actor->hasVerifiedEmail(), 403);
+                Gate::forUser($actor)->authorize('view', $lockedJob);
+                $application = $lockedJob->jobApplications()->make(['expected_salary' => $data['expected_salary']]);
+                $application->user()->associate($actor);
+                $application->cv_path = $path;
+                if ($resume) {
+                    $application->resume()->associate($resume);
+                }
+                if (!$application->save()) {
+                    throw new \RuntimeException('Application could not be saved.');
+                }
+            });
         } catch (UniqueConstraintViolationException $exception) {
             $cvStorage->cleanUp($path);
 

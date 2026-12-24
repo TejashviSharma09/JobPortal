@@ -29,7 +29,7 @@ class JobPolicy
     public function view(?User $user, job $job): bool
     {
         // return true;
-        return !$job->trashed() && Job::tenantResolved()->whereKey($job->id)->exists();
+        return !$job->trashed() && Job::publiclyVisible()->whereKey($job->id)->exists();
     }
 
     /**
@@ -86,6 +86,16 @@ class JobPolicy
 
     public function apply(User $user, Job $job) : bool {
         return $user->hasVerifiedEmail() && $this->view($user, $job) && !$job->hasUserApplied($user);
+    }
+
+    public function publish(User $user, Job $job): bool
+    {
+        return !$job->trashed() && $this->recruits($user, $job);
+    }
+
+    public function close(User $user, Job $job): bool
+    {
+        return !$job->trashed() && $this->recruits($user, $job);
     }
 
     public function viewApplications(User $user, Job $job): bool

@@ -5,6 +5,8 @@ namespace App\Models;
 use App\Casts\CurrencyCode;
 use App\Enums\EmploymentType;
 use App\Enums\ExperienceLevel;
+use App\Enums\JobStatus;
+use Carbon\CarbonInterface;
 use App\Enums\SalaryPeriod;
 use App\Enums\WorkArrangement;
 
@@ -25,6 +27,8 @@ class Job extends Model
 
     protected $table = 'job_listings';
 
+    protected $attributes = ['status' => 'draft'];
+
     protected $fillable = ["title", "location", "salary", "description", "experience", "category"];
 
     public static array $categories = ["IT", "Finance", "Sales", "Marketing"]; 
@@ -34,6 +38,10 @@ class Job extends Model
     {
         return [
             'experience' => ExperienceLevel::class,
+            'status' => JobStatus::class,
+            'published_at' => 'immutable_datetime',
+            'closed_at' => 'immutable_datetime',
+            'expires_at' => 'immutable_datetime',
             'salary' => 'integer',
             'salary_min' => 'decimal:2',
             'salary_max' => 'decimal:2',
@@ -116,6 +124,35 @@ class Job extends Model
             });
     }
 
+    // Explicit scope rather than a global scope: private recruitment/history
+    // queries must still see draft, closed, expired and archived listings.
+    public function scopePubliclyVisible(Builder $query, ?CarbonInterface $at = null): Builder
+    {
+        $at ??= now();
+
+        return $query->tenantResolved()
+            ->whereNull('job_listings.deleted_at')
+            ->where('job_listings.status', JobStatus::Published->value)
+            ->whereNotNull('job_listings.published_at')
+            ->where('job_listings.published_at', '<=', $at)
+            ->whereNull('job_listings.closed_at')
+            ->where(function (Builder $expiry) use ($at) {
+                $expiry->whereNull('job_listings.expires_at')
+                    ->orWhere('job_listings.expires_at', '>', $at);
+            });
+    }
+
+    // Expiry is effective immediately without queue/scheduler execution.
+    public function effectiveStatus(?CarbonInterface $at = null): JobStatus
+    {
+        if ($this->status === JobStatus::Published && $this->expires_at
+            && $this->expires_at->lte($at ?? now())) {
+            return JobStatus::Expired;
+        }
+
+        return $this->status;
+    }
+
     // Only fields needed by the shared job card and legacy employer policies.
     public function scopeCardColumns(Builder $query): Builder
     {
@@ -126,6 +163,7 @@ class Job extends Model
             'job_listings.location_id', 'job_listings.salary_min', 'job_listings.salary_max',
             'job_listings.currency', 'job_listings.salary_period',
             'job_listings.created_at', 'job_listings.deleted_at',
+            'job_listings.status', 'job_listings.published_at', 'job_listings.closed_at', 'job_listings.expires_at',
         ]);
     }
 

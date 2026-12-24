@@ -15,6 +15,7 @@ use App\Http\Controllers\EmployerController;
 use App\Http\Controllers\EmployerJobPostController;
 use App\Http\Controllers\JobApplicationController;
 use App\Http\Controllers\JobController;
+use App\Http\Controllers\JobLifecycleController;
 use App\Http\Controllers\MyJobApplicationController;
 use App\Http\Controllers\ProfileController;
 use Illuminate\Support\Facades\Route;
@@ -97,6 +98,11 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             // ->middleware('employer-check')
             ->withTrashed()
             ->name('employer-job-post.applications');
+        
+        Route::patch('employer-job-post/{job}/publish', [JobLifecycleController::class, 'publish'])
+            ->name('employer-job-post.publish');
+        Route::patch('employer-job-post/{job}/close', [JobLifecycleController::class, 'close'])
+            ->name('employer-job-post.close');
         
         Route::patch('employer-job-post/{job}/restore', [EmployerJobPostController::class, 'restore'])
             // ->middleware('employer-check')

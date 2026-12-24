@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\JobApplication;
 use App\Services\CvStorageService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class MyJobApplicationController extends Controller
 {

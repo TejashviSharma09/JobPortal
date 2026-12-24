@@ -83,8 +83,8 @@ class ProfileRecruitmentQueries extends Command
         }
 
         $queries = [
-            'Public listing' => Job::query()->tenantResolved()->cardColumns()->latest()->orderByDesc('id')->limit(15)->toBase(),
-            'Category listing' => Job::query()->tenantResolved()->cardColumns()->filter(['category' => 'IT'])->latest()->orderByDesc('id')->limit(15)->toBase(),
+            'Public listing' => Job::query()->publiclyVisible()->cardColumns()->latest()->orderByDesc('id')->limit(15)->toBase(),
+            'Category listing' => Job::query()->publiclyVisible()->cardColumns()->filter(['category' => 'IT'])->latest()->orderByDesc('id')->limit(15)->toBase(),
         ];
 
         if ($ids['employer-id'] !== null) {

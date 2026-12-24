@@ -10,6 +10,7 @@ use App\Models\JobApplication;
 use App\Models\Resume;
 use App\Models\Skill;
 use App\Models\User;
+use App\Services\CvStorageService;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -43,14 +44,19 @@ class DatabaseIntegrityTest extends TestCase
         $job = Job::factory()->create();
         $candidate = User::factory()->create();
 
-        // Simulate an insert winning after authorization but before our INSERT.
+        // Simulate the winner during upload, before the losing transaction
+        // begins. A creating hook inside that transaction would roll back both.
         // This is deterministic, not a real concurrent-session test.
-        JobApplication::creating(function (JobApplication $application) {
-            DB::table('job_applications')->insert([
-                'job_id' => $application->job_id,
-                'user_id' => $application->user_id,
-                'expected_salary' => 50000,
-            ]);
+        $this->partialMock(CvStorageService::class, function ($mock) use ($job, $candidate) {
+            $mock->shouldReceive('upload')->once()->andReturnUsing(function ($file, $jobId) use ($job, $candidate) {
+                $path = (new CvStorageService())->upload($file, $jobId);
+                DB::table('job_applications')->insert([
+                    'job_id' => $job->id, 'user_id' => $candidate->id,
+                    'expected_salary' => 50000,
+                ]);
+
+                return $path;
+            });
         });
 
         $this->actingAs($candidate)->post(route('job.application.store', $job), [

@@ -67,7 +67,7 @@ class RecruitmentVolumeSeeder extends Seeder
                 'salary' => $salary, 'salary_min' => $salary, 'salary_max' => $salary * 1.4,
                 'currency' => 'INR', 'salary_period' => SalaryPeriod::Monthly,
                 'employment_type' => EmploymentType::FullTime, 'work_arrangement' => WorkArrangement::Hybrid,
-                'created_at' => $created, 'updated_at' => $created,
+                'created_at' => $created, 'updated_at' => $created, 'published_at' => $created,
             ])->id;
         }
 
@@ -103,6 +103,7 @@ class RecruitmentVolumeSeeder extends Seeder
 
         // Archive a subset without deleting application history.
         foreach (array_chunk(array_slice($jobIds, 1, intdiv($jobs, 10)), 100) as $ids) {
+            Job::whereKey($ids)->update(['status' => 'closed', 'closed_at' => now()]);
             Job::whereKey($ids)->delete();
         }
     }

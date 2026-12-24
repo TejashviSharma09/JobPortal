@@ -39,7 +39,7 @@
                 </div>
                 
                 <div class="col-span-2">
-                    <x-button class="w-full">Create</x-button>
+                    <x-button class="w-full">Save draft</x-button>
                 </div>
 
             </div>
