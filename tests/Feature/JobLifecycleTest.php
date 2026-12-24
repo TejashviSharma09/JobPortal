@@ -234,7 +234,7 @@ class JobLifecycleTest extends TestCase
         $unresolved = Job::factory()->draft()->create(['company_id' => null, 'employer_id' => null]);
         $application = JobApplication::factory()->for($legacy)->create();
 
-        $migration = require database_path('migrations/2026_12_24_100000_add_job_lifecycle_to_job_listings.php');
+        $migration = require database_path('migrations/2026_12_24_080423_add_job_lifecycle_to_job_listings.php');
         $migration->up();
 
         $legacy->refresh();

@@ -66,7 +66,7 @@ class CvStorageService
     // bulk reconciliation requires stopped writers (see command/runbook).
     public function reconcile(string $path): void
     {
-        if (!preg_match('~^cvs/jobs/[1-9][0-9]*/([0-9a-f-])\.pdf$~D', $path, $matches)
+        if (!preg_match('~^cvs/jobs/[1-9][0-9]*/([0-9a-f-]{36})\.pdf$~D', $path, $matches)
             || !Str::isUuid($matches[1])) {
             throw new RuntimeException('Invalid pending CV path.');
         }

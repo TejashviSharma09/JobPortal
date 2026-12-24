@@ -161,6 +161,28 @@ class ApplicationLifecycleTest extends TestCase
         $this->assertDatabaseHas('pending_cv_uploads', ['path' => $path]);
     }
 
+    public function test_reconciliation_command_reports_partial_failure_and_leaves_unsafe_intent(): void
+    {
+        Storage::fake('private');
+        $this->mock(\Illuminate\Contracts\Foundation\MaintenanceMode::class, function ($mock) {
+            $mock->shouldReceive('active')->andReturn(true);
+        });
+
+        $job = Job::factory()->create();
+        $service = app(CvStorageService::class);
+        $abandoned = $service->upload(UploadedFile::fake()->create('resume.pdf', 50, 'application/pdf'), $job->id);
+        $referenced = $service->upload(UploadedFile::fake()->create('resume.pdf', 50, 'application/pdf'), $job->id);
+        JobApplication::factory()->for($job)->create(['cv_path' => $referenced]);
+
+        $this->artisan('jobs:reconcile-cvs', ['--apply' => true, '--writers-paused' => true])
+            ->expectsOutput('Processed: 1; failures: 1')
+            ->assertFailed();
+        Storage::disk('private')->assertMissing($abandoned);
+        Storage::disk('private')->assertExists($referenced);
+        $this->assertDatabaseMissing('pending_cv_uploads', ['path' => $abandoned]);
+        $this->assertDatabaseHas('pending_cv_uploads', ['path' => $referenced]);
+    }
+
     public function test_legacy_history_backfill_is_idempotent_and_does_not_invent_actor(): void
     {
         $job = Job::factory()->create();

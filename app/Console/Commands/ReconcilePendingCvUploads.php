@@ -33,11 +33,11 @@ class ReconcilePendingCvUploads extends Command
             foreach ($rows as $row) {
                 try {
                     $storage->reconcile($row->path);
-                    $processed;
+                    $processed++;
                 } catch (Throwable $exception) {
                     report($exception);
                     $this->warn("Unable to reconcile pending upload ID {$row->id}; retained for review.");
-                    $failed;
+                    $failed++;
                 }
             }
         });
