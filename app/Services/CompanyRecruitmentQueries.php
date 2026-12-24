@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Enums\ApplicationStatus;
+use App\Enums\JobStatus;
 use App\Models\Company;
 use App\Models\Job;
 use Illuminate\Contracts\Pagination\CursorPaginator;
@@ -39,7 +41,7 @@ class CompanyRecruitmentQueries
         return $company;
     }
 
-    public function jobs(User $actor, Company $company, int $perPage = 15): LengthAwarePaginator
+    public function jobs(User $actor, Company $company, int $perPage = 15, array $filters = []): LengthAwarePaginator
     {
         Gate::forUser($actor)->authorize('viewRecruitment', $company);
 
@@ -47,6 +49,10 @@ class CompanyRecruitmentQueries
             ->tenantResolved()
             ->cardColumns()
             ->withTrashed()
+            ->filter(['search' => $filters['search'] ?? null])
+            ->when(($filters['archive'] ?? null) === 'active', fn ($query) => $query->withoutTrashed())
+            ->when(($filters['archive'] ?? null) === 'archived', fn ($query) => $query->onlyTrashed())
+            ->when($filters['status'] ?? null, fn ($query, $status) => $query->forEffectiveStatus(JobStatus::from($status)))
             ->with([
                 'company:id,name',
                 'creator:id,name',
@@ -56,18 +62,38 @@ class CompanyRecruitmentQueries
             ->withCount('jobApplications')
             ->latest('job_listings.created_at')
             ->orderByDesc('job_listings.id')
-            ->paginate($perPage);
+            ->paginate($perPage)->appends($filters);
     }
 
-    public function jobApplications(User $actor, Job $job): CursorPaginator
+    public function companyCounts(User $actor, Company $company): array
+    {
+        Gate::forUser($actor)->authorize('viewRecruitment', $company);
+
+        $byStatus = $company->jobApplications()
+            ->selectRaw('job_applications.status, COUNT(*) AS total')
+            ->groupBy('job_applications.status')->pluck('total', 'status');
+        $statuses = [];
+        foreach (ApplicationStatus::cases() as $status) {
+            $statuses[$status->value] = (int) ($byStatus[$status->value] ?? 0);
+        }
+
+        return [
+            'jobs' => $company->jobs()->tenantResolved()->withTrashed()->count(),
+            'applications' => array_sum($statuses),
+            'statuses' => $statuses,
+        ];
+    }
+
+    public function jobApplications(User $actor, Job $job, ?ApplicationStatus $status = null): CursorPaginator
     {
         Gate::forUser($actor)->authorize('viewApplications', $job);
 
         return $job->jobApplications()
             ->select(['id', 'job_id', 'user_id', 'status', 'withdrawn_at', 'expected_salary', 'expected_salary_amount', 'expected_salary_currency', 'expected_salary_period', 'cv_path', 'created_at'])
+            ->when($status, fn ($query) => $query->where('status', $status->value))
             ->with('user:id,name')
             ->orderByDesc('id')
-            ->cursorPaginate(10);
+            ->cursorPaginate(10)->appends($status ? ['status' => $status->value] : []);
     }
 
     public function applications(

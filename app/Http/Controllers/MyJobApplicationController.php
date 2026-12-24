@@ -28,6 +28,16 @@ class MyJobApplicationController extends Controller
         return view('my_job_application.index', compact('applications'));
     }
 
+    public function history(JobApplication $myJobApplication)
+    {
+        $this->authorize('viewHistory', $myJobApplication);
+        $history = $myJobApplication->statusHistory()
+            ->select(['id', 'job_application_id', 'from_status', 'to_status', 'source', 'occurred_at'])
+            ->orderByDesc('id')->paginate(20);
+
+        return view('my_job_application.history', ['application' => $myJobApplication, 'history' => $history]);
+    }
+
     public function withdraw(Request $request, JobApplication $myJobApplication, WithdrawJobApplication $action)
     {
         $this->authorize('withdraw', $myJobApplication);

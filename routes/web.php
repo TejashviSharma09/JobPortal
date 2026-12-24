@@ -14,6 +14,7 @@ use App\Http\Controllers\CvDownloadController;
 use App\Http\Controllers\EmployerController;
 use App\Http\Controllers\EmployerJobPostController;
 use App\Http\Controllers\JobApplicationController;
+use App\Http\Controllers\ApplicationStatusController;
 use App\Http\Controllers\JobController;
 use App\Http\Controllers\JobLifecycleController;
 use App\Http\Controllers\MyJobApplicationController;
@@ -83,10 +84,14 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         Route::resource("job.application", JobApplicationController::class)->only("create", "store");
 
         Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy");
+        Route::get('my-job-applications/{my_job_application}/history', [MyJobApplicationController::class, 'history'])
+            ->name('my-job-applications.history');
         Route::patch('my-job-applications/{my_job_application}/withdraw', [MyJobApplicationController::class, 'withdraw'])
             ->name('my-job-applications.withdraw');
 
         Route::resource("employer", EmployerController::class)->only("create", "store"); 
+        Route::patch('job-applications/{jobApplication}/status', [ApplicationStatusController::class, 'update'])
+            ->middleware('throttle:60,1')->name('job-applications.status.update');
         Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
 
         Route::get('recruiting-companies', [RecruitingCompanyController::class, 'index'])->name('recruiting-companies.index');

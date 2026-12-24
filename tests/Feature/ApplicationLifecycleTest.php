@@ -169,7 +169,7 @@ class ApplicationLifecycleTest extends TestCase
             'job_id' => $job->id, 'user_id' => $candidate->id, 'expected_salary' => 50000,
             'created_at' => now()->subDays(5),
         ]);
-        $migration = require database_path('migrations/2026_12_24_150000_add_application_lifecycle.php');
+        $migration = require database_path('migrations/2026_12_24_085650_add_application_lifecycle.php');
         $migration->up();
         $migration->up();
         $this->assertDatabaseCount('application_status_histories', 1);

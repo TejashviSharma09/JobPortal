@@ -49,6 +49,20 @@ class JobApplicationPolicy
         return false;
     }
 
+    public function viewHistory(User $user, JobApplication $jobApplication): bool
+    {
+        return $user->hasVerifiedEmail() && (int) $user->id === (int) $jobApplication->user_id;
+    }
+
+    public function transitionStatus(User $user, JobApplication $jobApplication): bool
+    {
+        return $user->hasVerifiedEmail()
+            && $jobApplication->job()->tenantResolved()
+                ->whereNull('job_listings.deleted_at')
+                ->whereHas('company.memberships', fn ($membership) =>
+                    $membership->recruiting()->where('user_id', $user->id))->exists();
+    }
+
     public function withdraw(User $user, JobApplication $jobApplication): bool
     {
         return $user->hasVerifiedEmail() && (int) $user->id === (int) $jobApplication->user_id;

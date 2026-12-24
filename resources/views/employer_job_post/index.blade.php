@@ -15,6 +15,40 @@
         <x-link-button :href="route('employer-job-post.create', ['company_id' => $company->id])">Add new</x-link-button>
     </div>
 
+    <section class="mb-6 rounded border border-slate-200 bg-white p-4">
+        <h2 class="mb-2 font-semibold">Company totals (including archived jobs)</h2>
+        <p>{{ $counts['jobs'] }} jobs · {{ $counts['applications'] }} applications</p>
+        <ul class="mt-2 flex flex-wrap gap-4 text-sm">
+            @foreach(\App\Enums\ApplicationStatus::cases() as $state)
+                <li>{{ $state->label() }}: {{ $counts['statuses'][$state->value] }}</li>
+            @endforeach
+        </ul>
+    </section>
+    <form method="GET" action="{{ route('employer-job-post.index') }}" class="mb-6 flex flex-wrap items-end gap-3">
+        <input type="hidden" name="company_id" value="{{ $company->id }}">
+        <label class="text-sm">Search
+            <input type="search" name="search" maxlength="100" value="{{ $filters['search'] ?? '' }}" class="block rounded border p-2">
+        </label>
+        <label class="text-sm">Job status
+            <select name="status" class="block rounded border p-2">
+                <option value="">All statuses</option>
+                @foreach(\App\Enums\JobStatus::cases() as $state)
+                    <option value="{{ $state->value }}" @selected(($filters['status'] ?? '') === $state->value)>{{ $state->label() }}</option>
+                @endforeach
+            </select>
+        </label>
+        <label class="text-sm">Archive
+            <select name="archive" class="block rounded border p-2">
+                @foreach(['all' => 'All jobs', 'active' => 'Not archived', 'archived' => 'Archived'] as $value => $label)
+                    <option value="{{ $value }}" @selected(($filters['archive'] ?? 'all') === $value)>{{ $label }}</option>
+                @endforeach
+            </select>
+        </label>
+        <x-button>Filter</x-button>
+        <a class="text-sm underline" href="{{ route('employer-job-post.index', ['company_id' => $company->id]) }}">Reset</a>
+    </form>
+    @error('search') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
+    @error('archive') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
     @error('status') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
     @error('expires_at') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
 
@@ -87,7 +121,7 @@
             </div>
         </x-job-card>
     @empty 
-        <p>No jobs yet.</p>
+        <p>No matching jobs.</p>
     @endforelse 
 
     {{ $jobs->links() }}

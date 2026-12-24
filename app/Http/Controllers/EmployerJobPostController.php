@@ -3,6 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\JobPostRequest;
+use App\Enums\ApplicationStatus;
+use App\Enums\JobStatus;
+use Illuminate\Validation\Rule;
 use App\Actions\JobLifecycle;
 use App\Models\Category;
 use App\Models\Job;
@@ -25,16 +28,25 @@ class EmployerJobPostController extends Controller
         if (!$company) {
             return redirect()->route('recruiting-companies.index');
         }
-        $jobs = $queries->jobs($request->user(), $company, 5)->appends(['company_id' => $company->id]);
+        $filters = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'status' => ['nullable', Rule::enum(JobStatus::class)],
+            'archive' => ['nullable', Rule::in(['all', 'active', 'archived'])],
+        ]);
+        $jobs = $queries->jobs($request->user(), $company, 5, $filters)->appends(['company_id' => $company->id]);
+        $counts = $queries->companyCounts($request->user(), $company);
 
-        return view('employer_job_post.index', compact('jobs', 'company'));
+        return view('employer_job_post.index', compact('jobs', 'company', 'counts', 'filters'));
     }
 
     public function applications(Job $job, Request $request, CompanyRecruitmentQueries $queries)
     {
-        $applications = $queries->jobApplications($request->user(), $job);
+        $this->authorize('viewApplications', $job);
+        $filters = $request->validate(['status' => ['nullable', Rule::enum(ApplicationStatus::class)]]);
+        $status = isset($filters['status']) ? ApplicationStatus::from($filters['status']) : null;
+        $applications = $queries->jobApplications($request->user(), $job, $status);
 
-        return view('employer_job_post.applications', compact('job', 'applications'));
+        return view('employer_job_post.applications', compact('job', 'applications', 'status'));
     }
 
     /**

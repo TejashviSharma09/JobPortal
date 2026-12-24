@@ -153,6 +153,25 @@ class Job extends Model
         return $this->status;
     }
 
+    // Match effectiveStatus(), including expiry that has not been persisted.
+    public function scopeForEffectiveStatus(Builder $query, JobStatus $status, ?CarbonInterface $at = null): Builder
+    {
+        $at ??= now();
+
+        return match ($status) {
+            JobStatus::Expired => $query->where(function (Builder $query) use ($at) {
+                $query->where('job_listings.status', JobStatus::Expired->value)
+                    ->orWhere(fn (Builder $published) => $published
+                        ->where('job_listings.status', JobStatus::Published->value)
+                        ->where('job_listings.expires_at', '<=', $at));
+            }),
+            JobStatus::Published => $query->where('job_listings.status', JobStatus::Published->value)
+                ->where(fn (Builder $expiry) => $expiry->whereNull('job_listings.expires_at')
+                    ->orWhere('job_listings.expires_at', '>', $at)),
+            default => $query->where('job_listings.status', $status->value),
+        };
+    }
+
     // Only fields needed by the shared job card and legacy employer policies.
     public function scopeCardColumns(Builder $query): Builder
     {

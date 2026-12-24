@@ -1,0 +1,784 @@
+diff --git a/app/Actions/TransitionApplicationStatus.php b/app/Actions/TransitionApplicationStatus.php
+new file mode 100644
+index 0000000..0605fb1
+--- /dev/null
++++ b/app/Actions/TransitionApplicationStatus.php
+@@ -0,0 +1,50 @@
++<?php
++
++namespace App\Actions;
++
++use App\Enums\ApplicationStatus;
++use App\Models\Job;
++use App\Models\JobApplication;
++use App\Models\User;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Validation\ValidationException;
++use RuntimeException;
++
++class TransitionApplicationStatus
++{
++    public function execute(User $actor, JobApplication $application, ApplicationStatus $expected, ApplicationStatus $target): void
++    {
++        DB::transaction(function () use ($actor, $application, $expected, $target) {
++            // Same lock order as submission, withdrawal and job lifecycle operations.
++            $job = Job::withTrashed()->lockForUpdate()->findOrFail($application->job_id);
++            $application = $job->jobApplications()->lockForUpdate()->findOrFail($application->id);
++            $actor = User::findOrFail($actor->id);
++            Gate::forUser($actor)->authorize('transitionStatus', $application);
++
++            $previous = $application->status;
++            if ($previous !== $expected) {
++                throw ValidationException::withMessages(['status' => 'Application status changed. Reload the page and try again.']);
++            }
++            if (!in_array($target, $previous->recruiterTransitions(), true)) {
++                throw ValidationException::withMessages(['status' => 'This status transition is not allowed.']);
++            }
++
++            $application->status = $target;
++            if (!$application->saveOrFail()) {
++                throw new RuntimeException('Unable to update application.');
++            }
++
++            $history = $application->statusHistory()->make([
++                'from_status' => $previous,
++                'to_status' => $target,
++                'source' => 'recruiter',
++                'occurred_at' => now(),
++            ]);
++            $history->actor()->associate($actor);
++            if (!$history->saveOrFail()) {
++                throw new RuntimeException('Unable to record application status.');
++            }
++        });
++    }
++}
+diff --git a/app/Enums/ApplicationStatus.php b/app/Enums/ApplicationStatus.php
+index 81d68b5..9558741 100644
+--- a/app/Enums/ApplicationStatus.php
++++ b/app/Enums/ApplicationStatus.php
+@@ -15,6 +15,17 @@ enum ApplicationStatus: string
+         return ucfirst(str_replace('_', ' ', $this->value));
+     }
+ 
++    /** @return list<self> */
++    public function recruiterTransitions(): array
++    {
++        return match ($this) {
++            self::Applied => [self::UnderReview, self::Rejected],
++            self::UnderReview => [self::Shortlisted, self::Rejected],
++            self::Shortlisted => [self::Rejected],
++            self::Rejected, self::Withdrawn => [],
++        };
++    }
++
+     public function canWithdraw(): bool
+     {
+         return in_array($this, [self::Applied, self::UnderReview, self::Shortlisted], true);
+diff --git a/app/Http/Controllers/ApplicationStatusController.php b/app/Http/Controllers/ApplicationStatusController.php
+new file mode 100644
+index 0000000..d911f49
+--- /dev/null
++++ b/app/Http/Controllers/ApplicationStatusController.php
+@@ -0,0 +1,24 @@
++<?php
++
++namespace App\Http\Controllers;
++
++use App\Actions\TransitionApplicationStatus;
++use App\Enums\ApplicationStatus;
++use App\Http\Requests\UpdateApplicationStatusRequest;
++use App\Models\JobApplication;
++
++class ApplicationStatusController extends Controller
++{
++    public function update(UpdateApplicationStatusRequest $request, JobApplication $jobApplication, TransitionApplicationStatus $action)
++    {
++        $action->execute(
++            $request->user(),
++            $jobApplication,
++            ApplicationStatus::from($request->validated('expected_status')),
++            ApplicationStatus::from($request->validated('status')),
++        );
++
++        return redirect()->route('employer-job-post.applications', $jobApplication->job_id)
++            ->with('success', 'Application status updated.');
++    }
++}
+diff --git a/app/Http/Controllers/EmployerJobPostController.php b/app/Http/Controllers/EmployerJobPostController.php
+index 9ff39c0..f687cd6 100644
+--- a/app/Http/Controllers/EmployerJobPostController.php
++++ b/app/Http/Controllers/EmployerJobPostController.php
+@@ -3,6 +3,9 @@
+ namespace App\Http\Controllers;
+ 
+ use App\Http\Requests\JobPostRequest;
++use App\Enums\ApplicationStatus;
++use App\Enums\JobStatus;
++use Illuminate\Validation\Rule;
+ use App\Actions\JobLifecycle;
+ use App\Models\Category;
+ use App\Models\Job;
+@@ -25,16 +28,25 @@ class EmployerJobPostController extends Controller
+         if (!$company) {
+             return redirect()->route('recruiting-companies.index');
+         }
+-        $jobs = $queries->jobs($request->user(), $company, 5)->appends(['company_id' => $company->id]);
++        $filters = $request->validate([
++            'search' => ['nullable', 'string', 'max:100'],
++            'status' => ['nullable', Rule::enum(JobStatus::class)],
++            'archive' => ['nullable', Rule::in(['all', 'active', 'archived'])],
++        ]);
++        $jobs = $queries->jobs($request->user(), $company, 5, $filters)->appends(['company_id' => $company->id]);
++        $counts = $queries->companyCounts($request->user(), $company);
+ 
+-        return view('employer_job_post.index', compact('jobs', 'company'));
++        return view('employer_job_post.index', compact('jobs', 'company', 'counts', 'filters'));
+     }
+ 
+     public function applications(Job $job, Request $request, CompanyRecruitmentQueries $queries)
+     {
+-        $applications = $queries->jobApplications($request->user(), $job);
++        $this->authorize('viewApplications', $job);
++        $filters = $request->validate(['status' => ['nullable', Rule::enum(ApplicationStatus::class)]]);
++        $status = isset($filters['status']) ? ApplicationStatus::from($filters['status']) : null;
++        $applications = $queries->jobApplications($request->user(), $job, $status);
+ 
+-        return view('employer_job_post.applications', compact('job', 'applications'));
++        return view('employer_job_post.applications', compact('job', 'applications', 'status'));
+     }
+ 
+     /**
+diff --git a/app/Http/Controllers/MyJobApplicationController.php b/app/Http/Controllers/MyJobApplicationController.php
+index 2089782..d2f7698 100644
+--- a/app/Http/Controllers/MyJobApplicationController.php
++++ b/app/Http/Controllers/MyJobApplicationController.php
+@@ -28,6 +28,16 @@ class MyJobApplicationController extends Controller
+         return view('my_job_application.index', compact('applications'));
+     }
+ 
++    public function history(JobApplication $myJobApplication)
++    {
++        $this->authorize('viewHistory', $myJobApplication);
++        $history = $myJobApplication->statusHistory()
++            ->select(['id', 'job_application_id', 'from_status', 'to_status', 'source', 'occurred_at'])
++            ->orderByDesc('id')->paginate(20);
++
++        return view('my_job_application.history', ['application' => $myJobApplication, 'history' => $history]);
++    }
++
+     public function withdraw(Request $request, JobApplication $myJobApplication, WithdrawJobApplication $action)
+     {
+         $this->authorize('withdraw', $myJobApplication);
+diff --git a/app/Http/Requests/UpdateApplicationStatusRequest.php b/app/Http/Requests/UpdateApplicationStatusRequest.php
+new file mode 100644
+index 0000000..d1b8355
+--- /dev/null
++++ b/app/Http/Requests/UpdateApplicationStatusRequest.php
+@@ -0,0 +1,23 @@
++<?php
++
++namespace App\Http\Requests;
++
++use App\Enums\ApplicationStatus;
++use Illuminate\Foundation\Http\FormRequest;
++use Illuminate\Validation\Rule;
++
++class UpdateApplicationStatusRequest extends FormRequest
++{
++    public function authorize(): bool
++    {
++        return $this->user()->can('transitionStatus', $this->route('jobApplication'));
++    }
++
++    public function rules(): array
++    {
++        return [
++            'expected_status' => ['required', Rule::enum(ApplicationStatus::class)],
++            'status' => ['required', Rule::enum(ApplicationStatus::class)],
++        ];
++    }
++}
+diff --git a/app/Models/Job.php b/app/Models/Job.php
+index 2ce45da..29035b9 100644
+--- a/app/Models/Job.php
++++ b/app/Models/Job.php
+@@ -153,6 +153,25 @@ class Job extends Model
+         return $this->status;
+     }
+ 
++    // Match effectiveStatus(), including expiry that has not been persisted.
++    public function scopeForEffectiveStatus(Builder $query, JobStatus $status, ?CarbonInterface $at = null): Builder
++    {
++        $at ??= now();
++
++        return match ($status) {
++            JobStatus::Expired => $query->where(function (Builder $query) use ($at) {
++                $query->where('job_listings.status', JobStatus::Expired->value)
++                    ->orWhere(fn (Builder $published) => $published
++                        ->where('job_listings.status', JobStatus::Published->value)
++                        ->where('job_listings.expires_at', '<=', $at));
++            }),
++            JobStatus::Published => $query->where('job_listings.status', JobStatus::Published->value)
++                ->where(fn (Builder $expiry) => $expiry->whereNull('job_listings.expires_at')
++                    ->orWhere('job_listings.expires_at', '>', $at)),
++            default => $query->where('job_listings.status', $status->value),
++        };
++    }
++
+     // Only fields needed by the shared job card and legacy employer policies.
+     public function scopeCardColumns(Builder $query): Builder
+     {
+diff --git a/app/Policies/JobApplicationPolicy.php b/app/Policies/JobApplicationPolicy.php
+index 46bf9c6..453d9cb 100644
+--- a/app/Policies/JobApplicationPolicy.php
++++ b/app/Policies/JobApplicationPolicy.php
+@@ -49,6 +49,20 @@ class JobApplicationPolicy
+         return false;
+     }
+ 
++    public function viewHistory(User $user, JobApplication $jobApplication): bool
++    {
++        return $user->hasVerifiedEmail() && (int) $user->id === (int) $jobApplication->user_id;
++    }
++
++    public function transitionStatus(User $user, JobApplication $jobApplication): bool
++    {
++        return $user->hasVerifiedEmail()
++            && $jobApplication->job()->tenantResolved()
++                ->whereNull('job_listings.deleted_at')
++                ->whereHas('company.memberships', fn ($membership) =>
++                    $membership->recruiting()->where('user_id', $user->id))->exists();
++    }
++
+     public function withdraw(User $user, JobApplication $jobApplication): bool
+     {
+         return $user->hasVerifiedEmail() && (int) $user->id === (int) $jobApplication->user_id;
+diff --git a/app/Services/CompanyRecruitmentQueries.php b/app/Services/CompanyRecruitmentQueries.php
+index a0df50c..92d6cf3 100644
+--- a/app/Services/CompanyRecruitmentQueries.php
++++ b/app/Services/CompanyRecruitmentQueries.php
+@@ -2,6 +2,8 @@
+ 
+ namespace App\Services;
+ 
++use App\Enums\ApplicationStatus;
++use App\Enums\JobStatus;
+ use App\Models\Company;
+ use App\Models\Job;
+ use Illuminate\Contracts\Pagination\CursorPaginator;
+@@ -39,7 +41,7 @@ class CompanyRecruitmentQueries
+         return $company;
+     }
+ 
+-    public function jobs(User $actor, Company $company, int $perPage = 15): LengthAwarePaginator
++    public function jobs(User $actor, Company $company, int $perPage = 15, array $filters = []): LengthAwarePaginator
+     {
+         Gate::forUser($actor)->authorize('viewRecruitment', $company);
+ 
+@@ -47,6 +49,10 @@ class CompanyRecruitmentQueries
+             ->tenantResolved()
+             ->cardColumns()
+             ->withTrashed()
++            ->filter(['search' => $filters['search'] ?? null])
++            ->when(($filters['archive'] ?? null) === 'active', fn ($query) => $query->withoutTrashed())
++            ->when(($filters['archive'] ?? null) === 'archived', fn ($query) => $query->onlyTrashed())
++            ->when($filters['status'] ?? null, fn ($query, $status) => $query->forEffectiveStatus(JobStatus::from($status)))
+             ->with([
+                 'company:id,name',
+                 'creator:id,name',
+@@ -56,18 +62,38 @@ class CompanyRecruitmentQueries
+             ->withCount('jobApplications')
+             ->latest('job_listings.created_at')
+             ->orderByDesc('job_listings.id')
+-            ->paginate($perPage);
++            ->paginate($perPage)->appends($filters);
+     }
+ 
+-    public function jobApplications(User $actor, Job $job): CursorPaginator
++    public function companyCounts(User $actor, Company $company): array
++    {
++        Gate::forUser($actor)->authorize('viewRecruitment', $company);
++
++        $byStatus = $company->jobApplications()
++            ->selectRaw('job_applications.status, COUNT(*) AS total')
++            ->groupBy('job_applications.status')->pluck('total', 'status');
++        $statuses = [];
++        foreach (ApplicationStatus::cases() as $status) {
++            $statuses[$status->value] = (int) ($byStatus[$status->value] ?? 0);
++        }
++
++        return [
++            'jobs' => $company->jobs()->tenantResolved()->withTrashed()->count(),
++            'applications' => array_sum($statuses),
++            'statuses' => $statuses,
++        ];
++    }
++
++    public function jobApplications(User $actor, Job $job, ?ApplicationStatus $status = null): CursorPaginator
+     {
+         Gate::forUser($actor)->authorize('viewApplications', $job);
+ 
+         return $job->jobApplications()
+             ->select(['id', 'job_id', 'user_id', 'status', 'withdrawn_at', 'expected_salary', 'expected_salary_amount', 'expected_salary_currency', 'expected_salary_period', 'cv_path', 'created_at'])
++            ->when($status, fn ($query) => $query->where('status', $status->value))
+             ->with('user:id,name')
+             ->orderByDesc('id')
+-            ->cursorPaginate(10);
++            ->cursorPaginate(10)->appends($status ? ['status' => $status->value] : []);
+     }
+ 
+     public function applications(
+diff --git a/docs/phase-4/phase-4-task-4.md b/docs/phase-4/phase-4-task-4.md
+new file mode 100644
+index 0000000..a392ae7
+--- /dev/null
++++ b/docs/phase-4/phase-4-task-4.md
+@@ -0,0 +1,84 @@
++# Phase 4 — Task 4: Minimal ATS
++
++Baseline: main commit 902678029e17956db8022d8a8edc5bdf169bedd7
++(Task 3 — Application submission and withdrawal).
++
++## Scope and decisions
++
++Task 3 already introduced the enum, unique application pair, status history,
++private snapshot storage, withdrawal, and MySQL contention harness. This task
++reuses those tables and indexes: no new migration or dependency. Correct the
++legacy-history test's migration path to the filename actually committed.
++
++| Current status | Recruiter may transition to | Candidate may withdraw |
++|---|---|---|
++| Applied | Under review, Rejected | Yes |
++| Under review | Shortlisted, Rejected | Yes |
++| Shortlisted | Rejected | Yes |
++| Rejected | None | No |
++| Withdrawn | None | No |
++
++No reopening, backtracking, or repeat transitions. Applied must be reviewed
++before shortlisting. Recruiters can review existing applications after a job is
++closed/expired; archived jobs remain readable, but recruiter status changes are
++disabled until restored. Candidate withdrawal remains permanent, even after
++archive. A candidate only sees their own history, without recruiter actor IDs
++or names; the audit table preserves the authenticated actor, source and time.
++
++PATCH job-applications/{jobApplication}/status uses the existing verified
++session middleware and a dedicated FormRequest and policy. The action locks
++job then application, reloads the actor and checks authorization again, compares
++expected_status to the locked state, validates the transition and commits
++status + audit together. Invalid or stale changes return validation errors
++(422 for JSON); unauthorized changes return 403. No external I/O under locks.
++No events, queues, notification or advanced analytics in Task 4.
++
++Recruiting company job list supports search, effective job status (including
++unpersisted expiry), and archive filters with stable five-row pages. Applicant
++lists retain ten-row cursor pagination and optional status selection. Counts
++are whole-company totals, independent of filters, including archived resolved
++jobs and withdrawals; identity and tenant policy are checked before queries.
++Counts are live, non-transactional reads (not a point-in-time analytical report).
++Candidate history is paginated 20 per page; no additional per-row policy queries.
++
++## Verification
++
++Run from the Laravel repository in a configured disposable test environment:
++
++```bash
++git apply --check JobPortal-phase4-task4.patch
++git apply JobPortal-phase4-task4.patch
++php artisan test --filter=MinimalAtsTest
++php artisan test --filter=ApplicationLifecycleTest
++php artisan test --filter=TenantRbacTest
++php artisan test --filter=QueryEngineeringTest
++php artisan test
++```
++
++If Task 3 migration has not been applied, follow its duplicate audit, backup
++and writer-pause instructions before migrating. Task 4 has no new migration.
++Run the feature suite against isolated MySQL in addition to the default test
++DB. Use the real contention harness as documented in Task 3 (dedicated migrated
++database ending _race_test, isolated credentials and PHP pcntl):
++
++```bash
++JOBPORTAL_MYSQL_RACE_TEST=1 php tests/Support/mysql-application-race.php
++```
++
++## Phase 5 entry gate
++
++- Registration/login, verified sessions and tenant authorization: implemented,
++  runtime regression pending.
++- Publish/close, search/apply/withdraw/review/shortlist/reject: implemented,
++  feature tests and end-to-end manual smoke test pending.
++- Unique application pair: present in migrations; real MySQL close/apply and
++  duplicate contention harness still must run successfully.
++- State history, stale status, transactional rollback and CV privacy: coverage
++  added/retained; runtime test results pending.
++- Two tenants and membership roles: coverage added/retained; run regressions.
++- Advanced ATS, dashboards, OAuth and recommendations: intentionally deferred.
++
++At delivery the pinned baseline source and patch application were verified
++statically; PHP lint, Composer dependencies, Laravel test execution and MySQL
++race execution are unavailable in this environment. Do not mark Phase 4
++complete or start Phase 5 until the runtime gate passes.
+diff --git a/resources/views/employer_job_post/applications.blade.php b/resources/views/employer_job_post/applications.blade.php
+index f432c18..d53f209 100644
+--- a/resources/views/employer_job_post/applications.blade.php
++++ b/resources/views/employer_job_post/applications.blade.php
+@@ -3,6 +3,24 @@
+         Applications for {{ $job->title }}
+     </h1>
+ 
++    <a class="mb-4 inline-block text-sm underline" href="{{ route('employer-job-post.index', ['company_id' => $job->company_id]) }}">Back to company jobs</a>
++    @if($job->trashed())
++        <p class="mb-4 text-sm text-slate-600">Archived job — status changes are disabled.</p>
++    @endif
++    <form method="GET" action="{{ route('employer-job-post.applications', $job) }}" class="mb-6 flex items-end gap-2">
++        <label class="text-sm">Application status
++            <select class="block rounded border p-2" name="status">
++                <option value="">All statuses</option>
++                @foreach(\App\Enums\ApplicationStatus::cases() as $state)
++                    <option value="{{ $state->value }}" @selected($status === $state)>{{ $state->label() }}</option>
++                @endforeach
++            </select>
++        </label>
++        <x-button>Filter</x-button>
++    </form>
++    @error('status') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
++    @error('expected_status') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
++
+     @forelse($applications as $application)
+         <x-card class="mb-4">
+             <div>{{ $application->user->name }}</div>
+@@ -17,6 +35,23 @@
+                 {{ $application->created_at?->diffForHumans() }}
+             </div>
+ 
++            @if(!$job->trashed() && $application->status->recruiterTransitions())
++                <form class="my-3 flex flex-wrap items-end gap-2" method="POST" action="{{ route('job-applications.status.update', $application) }}">
++                    @csrf
++                    @method('PATCH')
++                    <input type="hidden" name="expected_status" value="{{ $application->status->value }}">
++                    <label class="text-sm">Change status
++                        <select class="block rounded border p-2" name="status" required>
++                            <option value="">Select next status</option>
++                            @foreach($application->status->recruiterTransitions() as $next)
++                                <option value="{{ $next->value }}">{{ $next->label() }}</option>
++                            @endforeach
++                        </select>
++                    </label>
++                    <x-button>Update status</x-button>
++                </form>
++            @endif
++
+             @if( $application->cv_path && $application->status !== \App\Enums\ApplicationStatus::Withdrawn ) 
+                 <x-link-button
+                     :href="route('job-applications.cv.download', $application)">
+@@ -25,7 +60,7 @@
+             @endif
+         </x-card>
+     @empty
+-        <p>No applications yet.</p>
++        <p>No matching applications.</p>
+     @endforelse
+ 
+     {{ $applications->links() }}
+diff --git a/resources/views/employer_job_post/index.blade.php b/resources/views/employer_job_post/index.blade.php
+index 31436c5..db40df4 100644
+--- a/resources/views/employer_job_post/index.blade.php
++++ b/resources/views/employer_job_post/index.blade.php
+@@ -15,6 +15,40 @@
+         <x-link-button :href="route('employer-job-post.create', ['company_id' => $company->id])">Add new</x-link-button>
+     </div>
+ 
++    <section class="mb-6 rounded border border-slate-200 bg-white p-4">
++        <h2 class="mb-2 font-semibold">Company totals (including archived jobs)</h2>
++        <p>{{ $counts['jobs'] }} jobs · {{ $counts['applications'] }} applications</p>
++        <ul class="mt-2 flex flex-wrap gap-4 text-sm">
++            @foreach(\App\Enums\ApplicationStatus::cases() as $state)
++                <li>{{ $state->label() }}: {{ $counts['statuses'][$state->value] }}</li>
++            @endforeach
++        </ul>
++    </section>
++    <form method="GET" action="{{ route('employer-job-post.index') }}" class="mb-6 flex flex-wrap items-end gap-3">
++        <input type="hidden" name="company_id" value="{{ $company->id }}">
++        <label class="text-sm">Search
++            <input type="search" name="search" maxlength="100" value="{{ $filters['search'] ?? '' }}" class="block rounded border p-2">
++        </label>
++        <label class="text-sm">Job status
++            <select name="status" class="block rounded border p-2">
++                <option value="">All statuses</option>
++                @foreach(\App\Enums\JobStatus::cases() as $state)
++                    <option value="{{ $state->value }}" @selected(($filters['status'] ?? '') === $state->value)>{{ $state->label() }}</option>
++                @endforeach
++            </select>
++        </label>
++        <label class="text-sm">Archive
++            <select name="archive" class="block rounded border p-2">
++                @foreach(['all' => 'All jobs', 'active' => 'Not archived', 'archived' => 'Archived'] as $value => $label)
++                    <option value="{{ $value }}" @selected(($filters['archive'] ?? 'all') === $value)>{{ $label }}</option>
++                @endforeach
++            </select>
++        </label>
++        <x-button>Filter</x-button>
++        <a class="text-sm underline" href="{{ route('employer-job-post.index', ['company_id' => $company->id]) }}">Reset</a>
++    </form>
++    @error('search') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
++    @error('archive') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
+     @error('status') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
+     @error('expires_at') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
+ 
+@@ -87,7 +121,7 @@
+             </div>
+         </x-job-card>
+     @empty 
+-        <p>No jobs yet.</p>
++        <p>No matching jobs.</p>
+     @endforelse 
+ 
+     {{ $jobs->links() }}
+diff --git a/resources/views/my_job_application/history.blade.php b/resources/views/my_job_application/history.blade.php
+new file mode 100644
+index 0000000..b45dc54
+--- /dev/null
++++ b/resources/views/my_job_application/history.blade.php
+@@ -0,0 +1,19 @@
++<x-layout>
++    <x-breadcrumbs class="mb-4" :links="['My Job Applications' => route('my-job-applications.index'), 'Status history' => '#']" />
++    <h1 class="mb-4 text-xl font-semibold">Application #{{ $application->id }} — status history</h1>
++    <p class="mb-4 font-medium">Current status: {{ $application->status->label() }}</p>
++    @forelse($history as $entry)
++        <x-card class="mb-3">
++            <p class="font-semibold">{{ $entry->from_status?->label() ?? 'Initial record' }} → {{ $entry->to_status->label() }}</p>
++            <p class="text-sm">{{ $entry->occurred_at?->format('Y-m-d H:i:s') }} UTC</p>
++            <p class="text-sm text-slate-500">{{ match($entry->source) {
++                'recruiter' => 'Recruitment team',
++                'candidate' => 'You',
++                default => 'Recorded status',
++            } }}</p>
++        </x-card>
++    @empty
++        <p>No status history available.</p>
++    @endforelse
++    {{ $history->links() }}
++</x-layout>
+diff --git a/resources/views/my_job_application/status.blade.php b/resources/views/my_job_application/status.blade.php
+index 43eb2a8..b88dd79 100644
+--- a/resources/views/my_job_application/status.blade.php
++++ b/resources/views/my_job_application/status.blade.php
+@@ -5,6 +5,7 @@
+     @if($application->withdrawn_at)
+         <p>Withdrawn {{ $application->withdrawn_at->format('Y-m-d H:i') }} UTC</p>
+     @endif
++    <p><a class="underline text-indigo-600" href="{{ route('my-job-applications.history', $application) }}">View status history</a></p>
+     @if($application->status->canWithdraw())
+         @can('withdraw', $application)
+             <form action="{{ route('my-job-applications.withdraw', $application) }}" method="POST">
+diff --git a/routes/web.php b/routes/web.php
+index 494da80..80d1a9e 100644
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -14,6 +14,7 @@ use App\Http\Controllers\CvDownloadController;
+ use App\Http\Controllers\EmployerController;
+ use App\Http\Controllers\EmployerJobPostController;
+ use App\Http\Controllers\JobApplicationController;
++use App\Http\Controllers\ApplicationStatusController;
+ use App\Http\Controllers\JobController;
+ use App\Http\Controllers\JobLifecycleController;
+ use App\Http\Controllers\MyJobApplicationController;
+@@ -83,10 +84,14 @@ Route::middleware(["auth", "auth.session"])->group(function() {
+         Route::resource("job.application", JobApplicationController::class)->only("create", "store");
+ 
+         Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy");
++        Route::get('my-job-applications/{my_job_application}/history', [MyJobApplicationController::class, 'history'])
++            ->name('my-job-applications.history');
+         Route::patch('my-job-applications/{my_job_application}/withdraw', [MyJobApplicationController::class, 'withdraw'])
+             ->name('my-job-applications.withdraw');
+ 
+         Route::resource("employer", EmployerController::class)->only("create", "store"); 
++        Route::patch('job-applications/{jobApplication}/status', [ApplicationStatusController::class, 'update'])
++            ->middleware('throttle:60,1')->name('job-applications.status.update');
+         Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
+ 
+         Route::get('recruiting-companies', [RecruitingCompanyController::class, 'index'])->name('recruiting-companies.index');
+diff --git a/tests/Feature/ApplicationLifecycleTest.php b/tests/Feature/ApplicationLifecycleTest.php
+index 83b052e..244dd55 100644
+--- a/tests/Feature/ApplicationLifecycleTest.php
++++ b/tests/Feature/ApplicationLifecycleTest.php
+@@ -169,7 +169,7 @@ class ApplicationLifecycleTest extends TestCase
+             'job_id' => $job->id, 'user_id' => $candidate->id, 'expected_salary' => 50000,
+             'created_at' => now()->subDays(5),
+         ]);
+-        $migration = require database_path('migrations/2026_12_24_150000_add_application_lifecycle.php');
++        $migration = require database_path('migrations/2026_12_24_085650_add_application_lifecycle.php');
+         $migration->up();
+         $migration->up();
+         $this->assertDatabaseCount('application_status_histories', 1);
+diff --git a/tests/Feature/MinimalAtsTest.php b/tests/Feature/MinimalAtsTest.php
+new file mode 100644
+index 0000000..aa768fe
+--- /dev/null
++++ b/tests/Feature/MinimalAtsTest.php
+@@ -0,0 +1,163 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Enums\ApplicationStatus;
++use App\Enums\JobStatus;
++use App\Models\ApplicationStatusHistory;
++use App\Models\Employer;
++use App\Models\Job;
++use App\Models\JobApplication;
++use App\Models\User;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use RuntimeException;
++use Tests\TestCase;
++
++class MinimalAtsTest extends TestCase
++{
++    use RefreshDatabase;
++
++    private function transition(JobApplication $application, string $from, string $to, array $extra = [])
++    {
++        return $this->patchJson(route('job-applications.status.update', $application), array_merge([
++            'expected_status' => $from, 'status' => $to,
++        ], $extra));
++    }
++
++    public function test_recruiter_pipeline_audits_each_transition_and_candidate_sees_own_history(): void
++    {
++        $this->withoutVite();
++        $owner = User::factory()->create(['name' => 'Private Recruiter Name']);
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $application = JobApplication::factory()->for($job)->create();
++        $other = JobApplication::factory()->for($job)->create();
++        $this->actingAs($owner);
++        $this->get(route('employer-job-post.applications', $job))->assertOk()->assertSee('Change status');
++        $this->transition($application, 'applied', 'shortlisted')->assertUnprocessable();
++        $this->transition($application, 'applied', 'under_review', ['actor_id' => $other->user_id])->assertRedirect();
++        $this->transition($application, 'applied', 'rejected')->assertUnprocessable();
++        $this->transition($application, 'under_review', 'shortlisted')->assertRedirect();
++        $this->transition($application, 'shortlisted', 'rejected')->assertRedirect();
++        $this->transition($application, 'rejected', 'under_review')->assertUnprocessable();
++        $this->assertSame(ApplicationStatus::Rejected, $application->fresh()->status);
++        $this->assertCount(4, $application->statusHistory()->get());
++        foreach ([['applied', 'under_review'], ['under_review', 'shortlisted'], ['shortlisted', 'rejected']] as [$from, $to]) {
++            $this->assertDatabaseHas('application_status_histories', [
++                'job_application_id' => $application->id, 'actor_id' => $owner->id,
++                'source' => 'recruiter', 'from_status' => $from, 'to_status' => $to,
++            ]);
++        }
++        $this->get(route('my-job-applications.history', $application))->assertForbidden();
++        $job->delete();
++        $response = $this->actingAs($application->user)->get(route('my-job-applications.history', $application))
++            ->assertOk()->assertSee('Shortlisted')->assertSee('Rejected')->assertDontSee('Private Recruiter Name');
++        $this->assertCount(4, $response->viewData('history'));
++        $this->assertNotNull($response->viewData('history')->first()->occurred_at);
++        $this->assertArrayNotHasKey('actor_id', $response->viewData('history')->first()->getAttributes());
++        $this->get(route('my-job-applications.history', $other))->assertForbidden();
++    }
++
++    public function test_only_active_recruiting_members_can_transition_and_archives_are_read_only(): void
++    {
++        $this->withoutVite();
++        $owner = User::factory()->create();
++        $employer = Employer::factory()->for($owner)->create();
++        $job = Job::factory()->for($employer)->create();
++        $application = JobApplication::factory()->for($job)->create();
++        $foreign = Employer::factory()->create()->user;
++        $viewer = User::factory()->create();
++        $suspended = User::factory()->create();
++        $recruiter = User::factory()->create();
++        $employer->company->users()->attach($viewer, ['role' => 'viewer', 'status' => 'active']);
++        $employer->company->users()->attach($suspended, ['role' => 'recruiter', 'status' => 'suspended']);
++        $employer->company->users()->attach($recruiter, ['role' => 'recruiter', 'status' => 'active']);
++        foreach ([$foreign, $viewer, $suspended, $application->user] as $actor) {
++            $this->actingAs($actor);
++            $this->transition($application, 'applied', 'under_review', ['company_id' => $employer->company_id])->assertForbidden();
++            $this->get(route('employer-job-post.applications', $job))->assertForbidden();
++        }
++        $this->actingAs($recruiter);
++        $this->transition($application, 'applied', 'withdrawn')->assertUnprocessable();
++        $this->transition($application, 'applied', 'not_a_status')->assertUnprocessable();
++        $job->status = JobStatus::Closed;
++        $job->closed_at = now();
++        $job->save();
++        $this->transition($application, 'applied', 'under_review')->assertRedirect();
++        $job->delete();
++        $this->get(route('employer-job-post.applications', $job))->assertOk()->assertDontSee('Change status');
++        $this->transition($application, 'under_review', 'shortlisted')->assertForbidden();
++        $this->assertCount(2, $application->statusHistory()->get());
++    }
++
++    public function test_withdrawal_wins_against_stale_recruiter_form(): void
++    {
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $application = JobApplication::factory()->for($job)->create();
++        $this->actingAs($application->user)->patch(route('my-job-applications.withdraw', $application))->assertRedirect();
++        $this->actingAs($owner);
++        $this->transition($application, 'applied', 'under_review')->assertUnprocessable();
++        $this->transition($application, 'withdrawn', 'rejected')->assertUnprocessable();
++        $this->assertSame(ApplicationStatus::Withdrawn, $application->fresh()->status);
++        $this->assertCount(2, $application->statusHistory()->get());
++    }
++
++    public function test_history_failure_rolls_back_recruiter_transition(): void
++    {
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $application = JobApplication::factory()->for($job)->create();
++        ApplicationStatusHistory::creating(fn () => throw new RuntimeException('Simulated history failure'));
++        $this->actingAs($owner);
++        $this->transition($application, 'applied', 'under_review')->assertServerError();
++        $this->assertSame(ApplicationStatus::Applied, $application->fresh()->status);
++        $this->assertCount(1, $application->statusHistory()->get());
++    }
++
++    public function test_company_counts_and_effective_job_filters_are_tenant_scoped(): void
++    {
++        $this->withoutVite();
++        $owner = User::factory()->create();
++        $employer = Employer::factory()->for($owner)->create();
++        $job = Job::factory()->for($employer)->create(['title' => 'Unique platform role']);
++        $expired = Job::factory()->for($employer)->create(['expires_at' => now()->subMinute()]);
++        $archived = Job::factory()->for($employer)->draft()->create();
++        $archived->delete();
++        $foreign = Job::factory()->create(['title' => 'Unique platform role']);
++        JobApplication::factory()->for($job)->count(2)->create();
++        JobApplication::factory()->for($archived)->create(['status' => ApplicationStatus::Rejected]);
++        JobApplication::factory()->for($foreign)->count(3)->create(['status' => ApplicationStatus::Shortlisted]);
++        $this->actingAs($owner);
++        $response = $this->get(route('employer-job-post.index', ['company_id' => $employer->company_id, 'status' => 'expired']))->assertOk();
++        $this->assertSame([$expired->id], $response->viewData('jobs')->pluck('id')->all());
++        $counts = $response->viewData('counts');
++        $this->assertSame(3, $counts['jobs']);
++        $this->assertSame(3, $counts['applications']);
++        $this->assertSame(2, $counts['statuses']['applied']);
++        $this->assertSame(1, $counts['statuses']['rejected']);
++        $this->assertSame(0, $counts['statuses']['shortlisted']);
++        $this->assertSame([$job->id], $this->get(route('employer-job-post.index', ['search' => 'Unique platform role', 'status' => 'published']))
++            ->assertOk()->viewData('jobs')->pluck('id')->all());
++        $this->assertSame([$archived->id], $this->get(route('employer-job-post.index', ['archive' => 'archived']))
++            ->assertOk()->viewData('jobs')->pluck('id')->all());
++        $this->get(route('employer-job-post.index', ['company_id' => $foreign->company_id]))->assertForbidden();
++        $this->getJson(route('employer-job-post.index', ['status' => 'invalid']))->assertUnprocessable();
++    }
++
++    public function test_applicant_status_filter_preserves_cursor_and_scope(): void
++    {
++        $this->withoutVite();
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $ids = JobApplication::factory()->for($job)->count(12)->create(['status' => ApplicationStatus::UnderReview])->pluck('id')->all();
++        JobApplication::factory()->for($job)->create();
++        JobApplication::factory()->create(['status' => ApplicationStatus::UnderReview]);
++        $this->actingAs($owner);
++        $page = $this->get(route('employer-job-post.applications', ['job' => $job, 'status' => 'under_review']))
++            ->assertOk()->viewData('applications');
++        $this->assertSame(array_slice(array_reverse($ids), 0, 10), $page->pluck('id')->all());
++        $this->assertStringContainsString('status=under_review', $page->nextPageUrl());
++        $next = $this->get($page->nextPageUrl())->assertOk()->viewData('applications');
++        $this->assertSame(array_slice(array_reverse($ids), 10), $next->pluck('id')->all());
++    }
++}
