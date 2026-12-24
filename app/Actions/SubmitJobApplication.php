@@ -3,6 +3,8 @@
 namespace App\Actions;
 
 use App\Enums\ApplicationStatus;
+use App\Events\ApplicationSubmitted;
+use App\Events\CommittedEvents;
 use App\Exceptions\DuplicateApplicationException;
 use App\Models\Job;
 use App\Models\JobApplication;
@@ -84,6 +86,10 @@ class SubmitJobApplication
                     throw new RuntimeException('Application history could not be saved.');
                 }
                 $this->cvs->claim($path);
+                // Register only after history and CV ownership are persisted.
+                CommittedEvents::dispatch(new ApplicationSubmitted(
+                    $application->id, $job->id, $job->company_id, $history->id,
+                ));
 
                 return $application;
             });

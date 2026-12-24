@@ -3,6 +3,8 @@
 namespace App\Actions;
 
 use App\Enums\ApplicationStatus;
+use App\Events\ApplicationStatusChanged;
+use App\Events\CommittedEvents;
 use App\Models\Job;
 use App\Models\JobApplication;
 use App\Models\User;
@@ -17,7 +19,7 @@ class WithdrawJobApplication
     {
         DB::transaction(function () use ($actor, $application) {
             // Keep the shared job -> application lock order, even for archived jobs.
-            Job::withTrashed()->lockForUpdate()->findOrFail($application->job_id);
+            $job = Job::withTrashed()->lockForUpdate()->findOrFail($application->job_id);
             $application = JobApplication::query()->lockForUpdate()->findOrFail($application->id);
             $actor = User::findOrFail($actor->id);
             Gate::forUser($actor)->authorize('withdraw', $application);
@@ -43,6 +45,10 @@ class WithdrawJobApplication
             if (!$history->saveOrFail()) {
                 throw new RuntimeException('Unable to record withdrawal.');
             }
+            CommittedEvents::dispatch(new ApplicationStatusChanged(
+                $application->id, $job->id, $job->company_id, $history->id,
+                $previous->value, $application->status->value,
+            ));
         });
     }
 }

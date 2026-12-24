@@ -3,6 +3,8 @@
 namespace App\Actions;
 
 use App\Enums\ApplicationStatus;
+use App\Events\ApplicationStatusChanged;
+use App\Events\CommittedEvents;
 use App\Models\Job;
 use App\Models\JobApplication;
 use App\Models\User;
@@ -45,6 +47,10 @@ class TransitionApplicationStatus
             if (!$history->saveOrFail()) {
                 throw new RuntimeException('Unable to record application status.');
             }
+            CommittedEvents::dispatch(new ApplicationStatusChanged(
+                $application->id, $job->id, $job->company_id, $history->id,
+                $previous->value, $application->status->value,
+            ));
         });
     }
 }

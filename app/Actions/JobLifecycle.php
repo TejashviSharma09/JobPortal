@@ -3,6 +3,9 @@
 namespace App\Actions;
 
 use App\Enums\JobStatus;
+use App\Events\CommittedEvents;
+use App\Events\JobClosed;
+use App\Events\JobPublished;
 use App\Models\Job;
 use App\Models\User;
 use Carbon\CarbonInterface;
@@ -33,6 +36,7 @@ class JobLifecycle
             $job->closed_at = null;
             $job->expires_at = $expiresAt;
             $this->save($job);
+            CommittedEvents::dispatch(new JobPublished($job->id, $job->company_id));
 
             return $job;
         });
@@ -52,6 +56,7 @@ class JobLifecycle
             $job->status = JobStatus::Closed;
             $job->closed_at = $now;
             $this->save($job);
+            CommittedEvents::dispatch(new JobClosed($job->id, $job->company_id, 'manual'));
 
             return $job;
         });
@@ -72,6 +77,9 @@ class JobLifecycle
             $job->closed_at = $at;
         }
         $this->save($job);
+        if ($job->status === JobStatus::Closed) {
+            CommittedEvents::dispatch(new JobClosed($job->id, $job->company_id, 'archive'));
+        }
     }
 
     private function save(Job $job): void

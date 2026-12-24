@@ -42,7 +42,7 @@ class RecruitmentVolumeSeeder extends Seeder
             ->map(fn ($name) => Skill::firstOrCreate(['slug' => Str::slug($name)], ['name' => $name])->id);
 
         $employers = [];
-        for ($i = 0; $i < $companies; $i) {
+        for ($i = 0; $i < $companies; $i++) {
             $company = Company::factory()->create();
             $owner = User::factory()->create(['email' => Str::uuid().'@example.test']);
             $company->users()->attach($owner->id, ['role' => 'owner', 'status' => 'active']);
@@ -54,7 +54,7 @@ class RecruitmentVolumeSeeder extends Seeder
         }
 
         $jobIds = [];
-        for ($i = 0; $i < $jobs; $i) {
+        for ($i = 0; $i < $jobs; $i++) {
             [$company, $owner, $employer] = $employers[$i % $companies];
             $category = $categories->keys()->random();
             $location = $locations->random();
@@ -72,7 +72,7 @@ class RecruitmentVolumeSeeder extends Seeder
         }
 
         $rows = [];
-        for ($i = 0; $i < $candidates; $i) {
+        for ($i = 0; $i < $candidates; $i++) {
             $profile = CandidateProfile::factory()->for(User::factory()->state(fn () => ['email' => Str::uuid().'@example.test']))
                 ->create(['location_id' => $locations->random()->id]);
             $profile->skills()->attach($skillIds->random(3)->all());
