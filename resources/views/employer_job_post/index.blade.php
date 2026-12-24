@@ -5,6 +5,12 @@
         <div>
             <h1 class="text-xl font-semibold">{{ $company->name }}</h1>
             <a class="text-sm text-indigo-600 underline" href="{{ route('recruiting-companies.index') }}">Switch company</a>
+            @can('update', $company)
+                <a class="ml-2 text-sm text-indigo-600 underline" href="{{ route('company-profile.edit', $company) }}">Company profile</a>
+            @endcan
+            @can('manageRecruiters', $company)
+                <a class="ml-2 text-sm text-indigo-600 underline" href="{{ route('company-members.index', $company) }}">Members</a>
+            @endcan
         </div>
         <x-link-button :href="route('employer-job-post.create', ['company_id' => $company->id])">Add new</x-link-button>
     </div>

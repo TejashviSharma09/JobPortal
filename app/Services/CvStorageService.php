@@ -38,6 +38,22 @@ class CvStorageService
 
     }
 
+    public function snapshot(string $source, int $jobId): string
+    {
+        $path = "cvs/jobs/{$jobId}/".Str::uuid().'.pdf';
+
+        try {
+            if (!Storage::disk('private')->copy($source, $path)) {
+                throw new RuntimeException('Unable to copy saved resume.');
+            }
+
+            return $path;
+        } catch (Throwable $exception) {
+            $this->cleanUp($path);
+            throw $exception;
+        }
+    }
+
     public function delete(?string $path) : void {
         if(!$path) return; 
 

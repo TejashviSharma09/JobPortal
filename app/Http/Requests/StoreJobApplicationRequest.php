@@ -29,8 +29,9 @@ class StoreJobApplicationRequest extends FormRequest
                 'required', 'integer',
                 'min:1', 'max:1000000',
             ],
+            'resume_id' => ['nullable', 'required_without:cv', 'prohibits:cv', 'integer', 'min:1'],
             'cv' => [
-                'required', 'file',
+                'nullable', 'required_without:resume_id', 'prohibits:resume_id', 'file',
                 'mimes:pdf', 'extensions:pdf', 'max:2048',
             ],
         ];

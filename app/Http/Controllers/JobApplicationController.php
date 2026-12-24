@@ -5,49 +5,49 @@ namespace App\Http\Controllers;
 use App\Http\Requests\StoreJobApplicationRequest;
 use App\Models\Job;
 use App\Services\CvStorageService;
+use App\Services\ResumeStorageService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Throwable;
-// use Illuminate\Foundation\Auth\Access\AuthorizesRequests; 
-use Illuminate\Database\UniqueConstraintViolationException;
 
 class JobApplicationController extends Controller
 {
     // use AuthorizesRequests;
 
-    public function create(Job $job)
+    public function create(Job $job, Request $request)
     {
         $this->authorize("apply", $job); 
         $job->loadMissing(['company', 'categoryRecord', 'locationRecord']);
-        return view("job_application.create", ["job" => $job]);
+        $resumes = $request->user()->resumes()->where('disk', 'private')->where('mime_type', 'application/pdf')
+            ->where('path', 'like', 'resumes/users/'.$request->user()->id.'/%')
+            ->orderByDesc('resumes.id')->limit(20)->get();
+
+        return view('job_application.create', compact('job', 'resumes'));
     }
 
-    public function store(Job $job, StoreJobApplicationRequest $request, CvStorageService $cvStorage)
+    public function store(Job $job, StoreJobApplicationRequest $request, CvStorageService $cvStorage, ResumeStorageService $resumeStorage)
     {
-        // $this->authorize("apply", $job); // authorized via StoreJobApplicationRequest 
+        $data = $request->validated();
+        $resume = null;
 
-        // $validatedData = $request->validate([
-        //     "expected_salary" => 'required|numeric|min:1|max:1000000',
-        //     "cv" => "required|file|mimes:pdf|max:2048"
-        // ]);
-        
-        $validatedData = $request->validated();
-
-        // $file = $request->file("cv");
-        // $path = $file->store("cvs", "private");
-
-        $path = $cvStorage->upload($request->file("cv"), $job->id); 
+        if (!empty($data['resume_id'])) {
+            // Scope the lookup before any file operations. Never accept paths from requests.
+            $resume = $request->user()->resumes()->whereKey($data['resume_id'])->first();
+            if (!$resume || !$resumeStorage->available($resume, $request->user())) {
+                throw ValidationException::withMessages(['resume_id' => 'Select an available resume belonging to your account.']);
+            }
+            $path = $cvStorage->snapshot($resume->path, $job->id);
+        } else {
+            $path = $cvStorage->upload($request->file('cv'), $job->id);
+        }
 
         try {
-            // $job->jobApplications()->create([
-            //     "user_id" => $request->user()->id,  
-            //     "expected_salary" => $validatedData["expected_salary"],
-            //     "cv_path" => $path,
-            // ]);
-            $application = $job->jobApplications()->make([
-                'expected_salary' => $validatedData['expected_salary'],
-             ]);
+            $application = $job->jobApplications()->make(['expected_salary' => $data['expected_salary']]);
             $application->user()->associate($request->user());
             $application->cv_path = $path;
+            if ($resume) {
+                $application->resume()->associate($resume);
+            }
 
             if (!$application->save()) {
                 throw new \RuntimeException('Application could not be saved.');
@@ -55,7 +55,6 @@ class JobApplicationController extends Controller
         } catch (UniqueConstraintViolationException $exception) {
             $cvStorage->cleanUp($path);
 
-            // The database, not the pre-insert policy check, wins concurrent submissions.
             if ($job->jobApplications()->where('user_id', $request->user()->id)->exists()) {
                 return redirect()->route('jobs.show', $job)
                     ->with('error', 'You have already applied for this job.');
@@ -67,7 +66,6 @@ class JobApplicationController extends Controller
 
             throw $exception;
         }
-
 
         return redirect()->route("jobs.show", $job)
             ->with("success", "Thank you! Job application submitted."); 

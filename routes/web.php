@@ -5,6 +5,10 @@ use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\PasswordResetController;
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\CandidateProfileController;
+use App\Http\Controllers\ResumeController;
+use App\Http\Controllers\CompanyProfileController;
+use App\Http\Controllers\CompanyMembershipController;
 use App\Http\Controllers\RecruitingCompanyController;
 use App\Http\Controllers\CvDownloadController;
 use App\Http\Controllers\EmployerController;
@@ -57,6 +61,22 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         ->middleware('throttle:verification-resend')->name('verification.send');
 
     Route::middleware('verified')->group(function () {
+        Route::get('candidate-profile', [CandidateProfileController::class, 'edit'])->name('candidate-profile.edit');
+        Route::patch('candidate-profile', [CandidateProfileController::class, 'update'])
+            ->middleware('throttle:20,1')->name('candidate-profile.update');
+        Route::post('resumes', [ResumeController::class, 'store'])
+            ->middleware('throttle:10,1')->name('resumes.store');
+        Route::get('resumes/{resume}', [ResumeController::class, 'show'])->name('resumes.show');
+
+        Route::get('companies/{company}/profile', [CompanyProfileController::class, 'edit'])->name('company-profile.edit');
+        Route::patch('companies/{company}/profile', [CompanyProfileController::class, 'update'])
+            ->middleware('throttle:20,1')->name('company-profile.update');
+        Route::get('companies/{company}/members', [CompanyMembershipController::class, 'index'])->name('company-members.index');
+        Route::post('companies/{company}/members', [CompanyMembershipController::class, 'store'])
+            ->middleware('throttle:20,1')->name('company-members.store');
+        Route::patch('companies/{company}/members/{member}', [CompanyMembershipController::class, 'update'])
+            ->whereNumber('member')->middleware('throttle:20,1')->name('company-members.update');
+
         Route::get('platform-admin', \App\Http\Controllers\PlatformAdminController::class)
             ->middleware('can:access-platform-admin')->name('platform-admin.index');
         Route::resource("job.application", JobApplicationController::class)->only("create", "store");

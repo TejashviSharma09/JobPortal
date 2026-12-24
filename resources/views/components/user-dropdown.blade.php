@@ -74,6 +74,12 @@
                 My Profile
             </x-dropdown-link>
 
+            @if($user->hasVerifiedEmail())
+                <x-dropdown-link :href="route('candidate-profile.edit')" :active="request()->routeIs('candidate-profile.*')">
+                    Candidate profile &amp; resumes
+                </x-dropdown-link>
+            @endif
+
             <x-dropdown-link
                 :href="route('my-job-applications.index')"
                 :active="request()->routeIs('my-job-applications.*')"
