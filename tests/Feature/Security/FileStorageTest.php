@@ -34,7 +34,7 @@ class FileStorageTest extends TestCase
                 'cv' => UploadedFile::fake()
                     ->create('resume.pdf', 100, 'application/pdf'),
             ])
-            ->assertRedirect(route('jobs.show', $job));
+            ->assertRedirect(route('my-job-applications.index'));
 
         $application = JobApplication::sole();
 
@@ -79,7 +79,7 @@ class FileStorageTest extends TestCase
         );
     }
 
-    public function test_application_deletion_removes_cv(): void
+    public function test_application_withdrawal_preserves_private_cv(): void
     {
         Storage::fake('private');
 
@@ -108,10 +108,10 @@ class FileStorageTest extends TestCase
             ))
             ->assertRedirect();
 
-        $this->assertModelMissing($application);
+        $this->assertSame('withdrawn', $application->fresh()->status->value);
 
         Storage::disk('private')
-            ->assertMissing($application->cv_path);
+            ->assertExists($application->cv_path);
     }
     
 }

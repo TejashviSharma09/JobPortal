@@ -64,7 +64,7 @@ class CompanyRecruitmentQueries
         Gate::forUser($actor)->authorize('viewApplications', $job);
 
         return $job->jobApplications()
-            ->select(['id', 'job_id', 'user_id', 'expected_salary', 'expected_salary_amount', 'expected_salary_currency', 'expected_salary_period', 'cv_path', 'created_at'])
+            ->select(['id', 'job_id', 'user_id', 'status', 'withdrawn_at', 'expected_salary', 'expected_salary_amount', 'expected_salary_currency', 'expected_salary_period', 'cv_path', 'created_at'])
             ->with('user:id,name')
             ->orderByDesc('id')
             ->cursorPaginate(10);
@@ -83,6 +83,7 @@ class CompanyRecruitmentQueries
                 'job_applications.job_id',
                 'job_applications.user_id',
                 'job_applications.created_at',
+                'job_applications.status',
             ])
             ->with(['user:id,name', 'job:id,title,company_id,deleted_at'])
             ->when($skillSlug !== null, function ($query) use ($skillSlug) {

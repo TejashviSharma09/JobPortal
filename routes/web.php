@@ -82,7 +82,9 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             ->middleware('can:access-platform-admin')->name('platform-admin.index');
         Route::resource("job.application", JobApplicationController::class)->only("create", "store");
 
-        Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy"); 
+        Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy");
+        Route::patch('my-job-applications/{my_job_application}/withdraw', [MyJobApplicationController::class, 'withdraw'])
+            ->name('my-job-applications.withdraw');
 
         Route::resource("employer", EmployerController::class)->only("create", "store"); 
         Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");

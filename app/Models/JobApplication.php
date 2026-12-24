@@ -3,11 +3,13 @@
 namespace App\Models;
 
 use App\Casts\CurrencyCode;
+use App\Enums\ApplicationStatus;
 use App\Enums\SalaryPeriod;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class JobApplication extends Model
 {
@@ -17,11 +19,15 @@ class JobApplication extends Model
     // protected $fillable = ["user_id", "job_id", "expected_salary", "cv_path"];
     protected $fillable = ['expected_salary'];
 
+    protected $attributes = ['status' => 'applied'];
+
     protected $hidden = ['cv_path'];
 
     protected function casts(): array
     {
         return [
+            'status' => ApplicationStatus::class,
+            'withdrawn_at' => 'immutable_datetime',
             'expected_salary' => 'integer',
             'expected_salary_amount' => 'decimal:2',
             'expected_salary_currency' => CurrencyCode::class,
@@ -42,6 +48,11 @@ class JobApplication extends Model
         }
 
         return number_format($this->expected_salary).' (legacy units unspecified)';
+    }
+    
+    public function statusHistory(): HasMany
+    {
+        return $this->hasMany(ApplicationStatusHistory::class);
     }
 
     public function resume(): BelongsTo

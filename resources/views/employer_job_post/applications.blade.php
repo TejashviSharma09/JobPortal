@@ -6,6 +6,7 @@
     @forelse($applications as $application)
         <x-card class="mb-4">
             <div>{{ $application->user->name }}</div>
+            <p class="text-sm font-semibold">{{ $application->status->label() }}</p>
 
             <div>
                 Expected salary:
@@ -16,7 +17,7 @@
                 {{ $application->created_at?->diffForHumans() }}
             </div>
 
-            @if($application->cv_path)
+            @if( $application->cv_path && $application->status !== \App\Enums\ApplicationStatus::Withdrawn ) 
                 <x-link-button
                     :href="route('job-applications.cv.download', $application)">
                     Download CV

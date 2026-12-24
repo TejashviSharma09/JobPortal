@@ -95,7 +95,7 @@ class AuthorizationBaselineTest extends TestCase
         $this->assertSoftDeleted($job);
     }
 
-    public function test_user_can_delete_own_application(): void {
+    public function test_user_can_withdraw_own_application(): void {
         $job = Job::factory()
             ->for(
                 Employer::factory()->for(User::factory())
@@ -116,7 +116,7 @@ class AuthorizationBaselineTest extends TestCase
             ))
             ->assertRedirect();
 
-        $this->assertModelMissing($application);
+        $this->assertSame('withdrawn', $application->fresh()->status->value);
     }
 
     public function test_deleted_job_cannot_be_accessed(): void {

@@ -101,6 +101,18 @@ class RecruitmentVolumeSeeder extends Seeder
             DB::table('job_applications')->insert($rows);
         }
 
+        // Seed initial history for bulk inserts (which bypass model events).
+        foreach (array_chunk($jobIds, 500) as $ids) {
+            DB::table('job_applications')->select('id', 'user_id', 'created_at')
+                ->whereIn('job_id', $ids)->chunkById(500, function ($applications) {
+                    DB::table('application_status_histories')->insert($applications->map(fn ($application) => [
+                        'job_application_id' => $application->id, 'actor_id' => $application->user_id,
+                        'from_status' => null, 'to_status' => 'applied', 'source' => 'fixture',
+                        'occurred_at' => $application->created_at,
+                    ])->all());
+                });
+        }
+
         // Archive a subset without deleting application history.
         foreach (array_chunk(array_slice($jobIds, 1, intdiv($jobs, 10)), 100) as $ids) {
             Job::whereKey($ids)->update(['status' => 'closed', 'closed_at' => now()]);

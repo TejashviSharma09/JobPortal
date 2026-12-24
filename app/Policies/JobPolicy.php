@@ -85,7 +85,14 @@ class JobPolicy
     }
 
     public function apply(User $user, Job $job) : bool {
-        return $user->hasVerifiedEmail() && $this->view($user, $job) && !$job->hasUserApplied($user);
+        return $this->submitApplication($user, $job) && !$job->hasUserApplied($user);
+    }
+
+    // POST authorization deliberately separates eligibility from duplicates,
+    // so the action can return a friendly duplicate response.
+    public function submitApplication(User $user, Job $job): bool
+    {
+        return $user->hasVerifiedEmail() && $this->view($user, $job);
     }
 
     public function publish(User $user, Job $job): bool

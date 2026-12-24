@@ -2,6 +2,7 @@
 
 namespace App\Policies;
 
+use App\Enums\ApplicationStatus;
 use App\Models\JobApplication;
 use App\Models\User;
 use Illuminate\Auth\Access\Response;
@@ -45,7 +46,12 @@ class JobApplicationPolicy
      */
     public function delete(User $user, JobApplication $jobApplication): bool
     {
-        return $user->hasVerifiedEmail() && $user->id === $jobApplication->user_id;
+        return false;
+    }
+
+    public function withdraw(User $user, JobApplication $jobApplication): bool
+    {
+        return $user->hasVerifiedEmail() && (int) $user->id === (int) $jobApplication->user_id;
     }
 
     /**
@@ -67,6 +73,7 @@ class JobApplicationPolicy
     public function downloadCv(User $user, JobApplication $jobApplication): bool
     {
         return $user->hasVerifiedEmail()
+            && $jobApplication->status !== ApplicationStatus::Withdrawn
             && filled($jobApplication->cv_path)
             && $jobApplication->job()->tenantResolved()
                 ->whereHas('company.memberships', fn ($membership) =>

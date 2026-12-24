@@ -12,6 +12,20 @@ use Illuminate\Database\Eloquent\Factories\Factory;
  */
 class JobApplicationFactory extends Factory
 {
+
+    public function configure(): static
+    {
+        return $this->afterCreating(function (JobApplication $application) {
+            $history = $application->statusHistory()->make([
+                'from_status' => null, 'to_status' => $application->status,
+                'source' => 'fixture', 'occurred_at' => $application->created_at ?? now(),
+            ]);
+            $history->actor_id = $application->user_id;
+            $history->saveOrFail();
+        });
+    }
+
+
     /**
      * Define the model's default state.
      *

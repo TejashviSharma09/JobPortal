@@ -62,7 +62,7 @@ class DatabaseIntegrityTest extends TestCase
         $this->actingAs($candidate)->post(route('job.application.store', $job), [
             'expected_salary' => 50000,
             'cv' => UploadedFile::fake()->create('resume.pdf', 100, 'application/pdf'),
-        ])->assertRedirect(route('jobs.show', $job))->assertSessionHas('error');
+        ])->assertRedirect(route('my-job-applications.index'))->assertSessionHas('error');
 
         $this->assertDatabaseCount('job_applications', 1);
         $this->assertEmpty(Storage::disk('private')->allFiles('cvs'));

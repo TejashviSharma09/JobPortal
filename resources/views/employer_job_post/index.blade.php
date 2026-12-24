@@ -57,7 +57,7 @@
 
             <div class="mb-4 text-sm text-slate-500">
                 
-                {{ $job->job_applications_count }} Applications
+                {{ $job->job_applications_count }} Applications (all statuses)
                 <x-link-button :href="route('employer-job-post.applications', $job)">View Applications</x-link-button>
             </div>
 

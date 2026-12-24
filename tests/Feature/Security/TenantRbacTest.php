@@ -188,7 +188,7 @@ class TenantRbacTest extends TestCase
         $this->post(route('job.application.store', $job), [
             'expected_salary' => 50000, 'cv' => UploadedFile::fake()->create('resume.pdf', 100, 'application/pdf'),
             'user_id' => $other->id, 'job_id' => $otherJob->id, 'cv_path' => $foreign->cv_path,
-        ])->assertRedirect(route('jobs.show', $job));
+        ])->assertRedirect(route('my-job-applications.index'));
         $own = JobApplication::where('user_id', $candidate->id)->sole();
         $this->assertSame($job->id, $own->job_id);
         $this->assertNotSame($foreign->cv_path, $own->cv_path);
@@ -200,7 +200,7 @@ class TenantRbacTest extends TestCase
         $this->get(route('job-applications.cv.download', $foreign))->assertForbidden();
         $this->get(route('employer-job-post.applications', $job))->assertForbidden();
         $this->delete(route('my-job-applications.destroy', $own))->assertRedirect();
-        $this->assertModelMissing($own);
+        $this->assertSame('withdrawn', $own->fresh()->status->value);
         $this->assertModelExists($foreign);
     }
 
@@ -217,7 +217,7 @@ class TenantRbacTest extends TestCase
             ->assertOk()->assertSee('Your application is preserved.')->assertDontSee($job->title);
         $this->assertModelExists($application);
         $this->delete(route('my-job-applications.destroy', $application))->assertRedirect();
-        $this->assertModelMissing($application);
+        $this->assertSame('withdrawn', $application->fresh()->status->value);
     }
 
     public function test_company_query_service_checks_actor_even_without_http_middleware(): void

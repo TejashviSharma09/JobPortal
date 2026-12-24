@@ -120,14 +120,15 @@ class RecruitmentEssentialsTest extends TestCase
 
         $this->post(route('job.application.store', $job), [
             'expected_salary' => 50000, 'resume_id' => $resume->id,
-        ])->assertRedirect(route('jobs.show', $job));
+        ])->assertRedirect(route('my-job-applications.index'));
         $application = JobApplication::sole();
         $this->assertEquals($resume->id, $application->resume_id);
         $this->assertNotSame($resume->path, $application->cv_path);
         $this->assertSame(Storage::disk('private')->get($resume->path), Storage::disk('private')->get($application->cv_path));
-        // Existing deletion path is retained until Phase 4 Task 3.
+        // Compatibility DELETE now records withdrawal without destroying the snapshot.
         $this->delete(route('my-job-applications.destroy', $application))->assertRedirect();
-        Storage::disk('private')->assertMissing($application->cv_path);
+        $this->assertSame('withdrawn', $application->fresh()->status->value);
+        Storage::disk('private')->assertExists($application->cv_path);
         Storage::disk('private')->assertExists($resume->path);
         $this->assertModelExists($resume);
     }
