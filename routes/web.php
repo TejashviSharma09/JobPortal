@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\RegistrationController;
+use App\Http\Controllers\RecruitmentReportController;
 use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\PasswordResetController;
 
@@ -93,6 +94,13 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         Route::patch('job-applications/{jobApplication}/status', [ApplicationStatusController::class, 'update'])
             ->middleware('throttle:60,1')->name('job-applications.status.update');
         Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
+
+        Route::post('companies/{company}/recruitment-reports', [RecruitmentReportController::class, 'store'])
+            ->middleware('throttle:5,1')->name('recruitment-reports.store');
+        Route::get('recruitment-reports/{report}', [RecruitmentReportController::class, 'show'])
+            ->name('recruitment-reports.show');
+        Route::get('recruitment-reports/{report}/download', [RecruitmentReportController::class, 'download'])
+            ->name('recruitment-reports.download');
 
         Route::get('recruiting-companies', [RecruitingCompanyController::class, 'index'])->name('recruiting-companies.index');
         Route::resource("employer-job-post", EmployerJobPostController::class)

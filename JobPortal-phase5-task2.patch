@@ -1,0 +1,1145 @@
+diff --git a/.env.example b/.env.example
+index 7611198..452c60a 100644
+--- a/.env.example
++++ b/.env.example
+@@ -40,6 +40,9 @@ SESSION_SAME_SITE=lax
+ BROADCAST_CONNECTION=log
+ FILESYSTEM_DISK=local
+ QUEUE_CONNECTION=database
++DB_QUEUE_RETRY_AFTER=150
++REDIS_QUEUE_RETRY_AFTER=150
++RECRUITMENT_CONFIRMATION_MAILER=array
+ 
+ CACHE_STORE=database
+ # CACHE_PREFIX=
+@@ -55,6 +58,7 @@ MAIL_MAILER=log
+ MAIL_SCHEME=null
+ MAIL_HOST=127.0.0.1
+ MAIL_PORT=2525
++MAIL_TIMEOUT=20
+ MAIL_USERNAME=null
+ MAIL_PASSWORD=null
+ MAIL_FROM_ADDRESS="hello@example.com"
+diff --git a/app/Http/Controllers/RecruitmentReportController.php b/app/Http/Controllers/RecruitmentReportController.php
+new file mode 100644
+index 0000000..b324b03
+--- /dev/null
++++ b/app/Http/Controllers/RecruitmentReportController.php
+@@ -0,0 +1,70 @@
++<?php
++
++namespace App\Http\Controllers;
++
++use App\Jobs\GenerateRecruitmentReport;
++use App\Models\Company;
++use App\Models\RecruitmentReport;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Support\Facades\Log;
++use Illuminate\Support\Facades\Storage;
++use Throwable;
++
++class RecruitmentReportController extends Controller
++{
++    public function store(Request $request, Company $company): JsonResponse
++    {
++        Gate::authorize('viewRecruitment', $company);
++        $report = RecruitmentReport::forceCreate([
++            'company_id' => $company->id,
++            'requested_by' => $request->user()->id,
++            'status' => 'pending',
++        ]);
++
++        try {
++            GenerateRecruitmentReport::dispatch($report->id)->onQueue('reports')->afterCommit();
++        } catch (Throwable) {
++            // A queue failure can occur after creating the report; never hide
++            // the persisted request or overwrite a report a worker completed.
++            RecruitmentReport::query()->whereKey($report->id)->where('status', 'pending')
++                ->update(['status' => 'failed']);
++            Log::warning('Recruitment report enqueue failed.');
++            return response()->json(['id' => $report->id, 'status' => 'failed'], 503);
++        }
++
++        return response()->json([
++            'id' => $report->id,
++            'status' => $report->fresh()->status,
++            'status_url' => route('recruitment-reports.show', $report),
++        ], 202)->header('Cache-Control', 'private, no-store');
++    }
++
++    public function show(RecruitmentReport $report): JsonResponse
++    {
++        Gate::authorize('view', $report);
++        return response()->json([
++            'id' => $report->id,
++            'status' => $report->status,
++            'download_url' => $report->status === 'completed' ? route('recruitment-reports.download', $report) : null,
++        ])->header('Cache-Control', 'private, no-store');
++    }
++
++    public function download(RecruitmentReport $report)
++    {
++        Gate::authorize('view', $report);
++        abort_unless($report->status === 'completed' && is_string($report->path), 404);
++        // Only server-generated UUID report paths under this report's directory.
++        $prefix = "reports/recruitment/{$report->id}/";
++        abort_unless(str_starts_with($report->path, $prefix)
++            && preg_match('/^[0-9a-f-]{36}\.csv$/D', substr($report->path, strlen($prefix)))
++            && \Illuminate\Support\Str::isUuid(substr($report->path, strlen($prefix), -4)), 404);
++        $disk = Storage::disk('private');
++        abort_unless($disk->exists($report->path), 404);
++        return $disk->download($report->path, "recruitment-report-{$report->id}.csv", [
++            'Content-Type' => 'text/csv; charset=UTF-8',
++            'Cache-Control' => 'private, no-store',
++        ]);
++    }
++}
+diff --git a/app/Jobs/GenerateRecruitmentReport.php b/app/Jobs/GenerateRecruitmentReport.php
+new file mode 100644
+index 0000000..76d4ae8
+--- /dev/null
++++ b/app/Jobs/GenerateRecruitmentReport.php
+@@ -0,0 +1,138 @@
++<?php
++
++namespace App\Jobs;
++
++use App\Models\RecruitmentReport;
++use App\Services\CompanyRecruitmentQueries;
++use Illuminate\Contracts\Queue\ShouldQueue;
++use Illuminate\Foundation\Queue\Queueable;
++use Illuminate\Queue\Middleware\WithoutOverlapping;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Support\Facades\Log;
++use Illuminate\Support\Facades\Storage;
++use Illuminate\Support\Str;
++use RuntimeException;
++use Throwable;
++
++class GenerateRecruitmentReport implements ShouldQueue
++{
++    use Queueable;
++
++    public int $tries = 5;
++    public int $timeout = 60;
++
++    public readonly string $jobToken;
++
++    public function __construct(public readonly int $reportId)
++    {
++        $this->jobToken = (string) Str::uuid();
++    }
++
++    public function backoff(): array
++    {
++        return [15, 60, 120, 180];
++    }
++
++    public function middleware(): array
++    {
++        return [(new WithoutOverlapping("report:{$this->reportId}"))->releaseAfter(15)->expireAfter(120)];
++    }
++
++    public function handle(CompanyRecruitmentQueries $queries): void
++    {
++        try {
++            $this->generate($queries);
++        } catch (Throwable) {
++            throw new RuntimeException('Recruitment report generation failed.');
++        }
++    }
++
++    private function generate(CompanyRecruitmentQueries $queries): void
++    {
++        // A new attempt uses its own token and file. A stale attempt may never
++        // publish over another attempt or a completed report.
++        $token = (string) Str::uuid();
++        $report = DB::transaction(function () use ($token) {
++            $report = RecruitmentReport::query()->lockForUpdate()->find($this->reportId);
++            if (!$report || in_array($report->status, ['completed', 'cancelled'], true)) {
++                return null;
++            }
++            $report->forceFill(['status' => 'processing', 'job_token' => $this->jobToken, 'run_token' => $token])->saveOrFail();
++            return $report;
++        });
++        if (!$report) {
++            return;
++        }
++
++        $owned = fn () => RecruitmentReport::query()->whereKey($this->reportId)
++            ->where('job_token', $this->jobToken)->where('run_token', $token)->where('status', 'processing');
++        $path = "reports/recruitment/{$this->reportId}/{$token}.csv";
++        try {
++            $requester = $report->requester()->first();
++            $company = $report->company()->first();
++            if (!$requester || !$company || !Gate::forUser($requester)->allows('view', $report)) {
++                $owned()->update(['status' => 'cancelled', 'run_token' => null]);
++                return;
++            }
++
++            // A bounded aggregate, not a dump of CVs, salaries or candidate data.
++            $counts = $queries->companyCounts($requester, $company);
++            $csv = "metric,count\n";
++            $csv .= 'jobs,'.(int) $counts['jobs']."\n";
++            $csv .= 'applications,'.(int) $counts['applications']."\n";
++            foreach (\App\Enums\ApplicationStatus::cases() as $status) {
++                $csv .= $status->value.','.(int) ($counts['statuses'][$status->value] ?? 0)."\n";
++            }
++            if (!Storage::disk('private')->put($path, $csv)) {
++                throw new RuntimeException('Could not write report.');
++            }
++
++            // Recheck authorization and ownership after storage I/O.
++            $fresh = RecruitmentReport::find($this->reportId);
++            $requester = $fresh?->requester()->first();
++            if (!$fresh || !$requester || !Gate::forUser($requester)->allows('view', $fresh)) {
++                $owned()->update(['status' => 'cancelled', 'run_token' => null]);
++                $this->removeUnpublished($path);
++                return;
++            }
++
++            if ($owned()->update([
++                'status' => 'completed', 'path' => $path, 'run_token' => null, 'completed_at' => now(),
++            ]) !== 1) {
++                $this->removeUnpublished($path);
++            }
++        } catch (Throwable) {
++            // A database failure could have happened after publishing the path.
++            // Never delete a possibly committed report; the cleanup task handles
++            // abandoned per-attempt files when the DB outcome cannot be verified.
++            $this->removeUnpublished($path);
++            $owned()->update(['status' => 'pending', 'run_token' => null]);
++            throw new RuntimeException('Recruitment report generation failed.');
++        }
++    }
++
++    private function removeUnpublished(string $path): void
++    {
++        try {
++            if (!RecruitmentReport::query()->useWritePdo()->where('path', $path)->exists()) {
++                Storage::disk('private')->delete($path);
++            }
++        } catch (Throwable) {
++            Log::warning('Unpublished recruitment report cleanup pending.');
++        }
++    }
++
++    public function failed(?Throwable $exception): void
++    {
++        // Never overwrite terminal success/cancellation or a different job's attempt.
++        RecruitmentReport::query()->whereKey($this->reportId)
++            ->where(function ($query) {
++                $query->where('job_token', $this->jobToken)
++                    ->orWhere(fn ($pending) => $pending->whereNull('job_token')->where('status', 'pending'));
++            })
++            ->whereIn('status', ['pending', 'processing'])
++            ->update(['status' => 'failed', 'run_token' => null]);
++        Log::warning('Recruitment report job exhausted its attempts.');
++    }
++}
+diff --git a/app/Jobs/SendApplicationConfirmation.php b/app/Jobs/SendApplicationConfirmation.php
+new file mode 100644
+index 0000000..24d1764
+--- /dev/null
++++ b/app/Jobs/SendApplicationConfirmation.php
+@@ -0,0 +1,93 @@
++<?php
++
++namespace App\Jobs;
++
++use App\Models\Job;
++use App\Models\JobApplication;
++use App\Models\User;
++use App\Notifications\ApplicationConfirmation;
++use App\Notifications\RecruiterApplicationReceived;
++use App\Services\RecruitmentNotificationDelivery;
++use Illuminate\Contracts\Queue\ShouldQueue;
++use Illuminate\Foundation\Queue\Queueable;
++use Illuminate\Queue\Middleware\WithoutOverlapping;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Support\Facades\Log;
++use RuntimeException;
++use Throwable;
++
++class SendApplicationConfirmation implements ShouldQueue
++{
++    use Queueable;
++
++    public int $tries = 5;
++    public int $timeout = 60;
++
++    public function __construct(
++        public readonly int $applicationId,
++        public readonly int $jobId,
++        public readonly ?int $companyId,
++        public readonly int $historyId,
++    ) {}
++
++    public function backoff(): array
++    {
++        return [15, 60, 120, 180];
++    }
++
++    public function middleware(): array
++    {
++        return [(new WithoutOverlapping("application:{$this->applicationId}"))->releaseAfter(15)->expireAfter(120)];
++    }
++
++    public function handle(RecruitmentNotificationDelivery $delivery): void
++    {
++        try {
++            $this->deliver($delivery);
++        } catch (Throwable) {
++            // failed_jobs stores the exception string; never attach raw transport/SQL errors.
++            throw new RuntimeException('Application notification processing failed.');
++        }
++    }
++
++    private function deliver(RecruitmentNotificationDelivery $delivery): void
++    {
++        $application = JobApplication::query()->whereKey($this->applicationId)
++            ->where('job_id', $this->jobId)->first();
++        if (!$application || !$application->statusHistory()->whereKey($this->historyId)
++            ->whereNull('from_status')->where('to_status', 'applied')->exists()) {
++            return;
++        }
++
++        $candidate = $application->user()->first();
++        $candidateAllowed = $candidate && Gate::forUser($candidate)->allows('viewHistory', $application);
++        if ($candidateAllowed) {
++            $delivery->database($candidate, new ApplicationConfirmation($application->id), $application->id);
++        }
++
++        if ($this->companyId !== null) {
++            $job = Job::withTrashed()->tenantResolved()->whereKey($this->jobId)
++                ->where('company_id', $this->companyId)->first();
++            $company = $job?->company()->first();
++            if ($company) {
++                $company->activeRecruiters()->chunkById(100, function ($recruiters) use ($job, $company, $delivery, $application) {
++                    foreach ($recruiters as $recruiter) {
++                        $recipient = User::find($recruiter->id);
++                        if ($recipient && Gate::forUser($recipient)->allows('viewApplications', $job)) {
++                            $delivery->database($recipient, new RecruiterApplicationReceived($company->id, $job->id), $application->id);
++                        }
++                    }
++                }, 'users.id', 'id');
++            }
++        }
++
++        if ($candidateAllowed) {
++            $delivery->confirmationMail($application, $candidate);
++        }
++    }
++
++    public function failed(?Throwable $exception): void
++    {
++        Log::warning('Application notification job exhausted its attempts.');
++    }
++}
+diff --git a/app/Listeners/NotifyApplicationSubmitted.php b/app/Listeners/NotifyApplicationSubmitted.php
+index ba40f9d..ba1a5a4 100644
+--- a/app/Listeners/NotifyApplicationSubmitted.php
++++ b/app/Listeners/NotifyApplicationSubmitted.php
+@@ -3,59 +3,14 @@
+ namespace App\Listeners;
+ 
+ use App\Events\ApplicationSubmitted;
+-use App\Events\CommittedEvents;
+-use App\Models\Job;
+-use App\Models\JobApplication;
+-use App\Models\User;
+-use App\Notifications\ApplicationConfirmation;
+-use App\Notifications\RecruiterApplicationReceived;
+-use Illuminate\Notifications\Notification;
+-use Illuminate\Support\Facades\Gate;
+-use Throwable;
++use App\Jobs\SendApplicationConfirmation;
+ 
+ class NotifyApplicationSubmitted
+ {
+     public function handle(ApplicationSubmitted $event): void
+     {
+-        // Reload authoritative data rather than carrying Eloquent models in events.
+-        $application = JobApplication::query()->whereKey($event->applicationId)
+-            ->where('job_id', $event->jobId)->first();
+-        if (!$application) {
+-            return;
+-        }
+-
+-        $candidate = $application->user()->first();
+-        if ($candidate && Gate::forUser($candidate)->allows('viewHistory', $application)) {
+-            $this->deliver($candidate, new ApplicationConfirmation($application->id), $event);
+-        }
+-
+-        // Fail closed for unresolved or changed company mappings.
+-        if ($event->companyId === null) {
+-            return;
+-        }
+-        $job = Job::withTrashed()->tenantResolved()->whereKey($event->jobId)
+-            ->where('company_id', $event->companyId)->first();
+-        $company = $job?->company()->first();
+-        if (!$company) {
+-            return;
+-        }
+-
+-        $company->activeRecruiters()->chunkById(100, function ($recruiters) use ($job, $company, $event) {
+-            foreach ($recruiters as $recruiter) {
+-                if (Gate::forUser($recruiter)->allows('viewApplications', $job)) {
+-                    $this->deliver($recruiter, new RecruiterApplicationReceived($company->id, $job->id), $event);
+-                }
+-            }
+-        }, 'users.id', 'id');
+-    }
+-
+-    private function deliver(User $recipient, Notification $notification, ApplicationSubmitted $event): void
+-    {
+-        try {
+-            $recipient->notify($notification);
+-        } catch (Throwable $exception) {
+-            // One failed notification must not prevent remaining recipients.
+-            CommittedEvents::recordFailure($event, $exception);
+-        }
++        SendApplicationConfirmation::dispatch(
++            $event->applicationId, $event->jobId, $event->companyId, $event->historyId,
++        )->onQueue('notifications')->afterCommit();
+     }
+ }
+diff --git a/app/Mail/ApplicationConfirmationMail.php b/app/Mail/ApplicationConfirmationMail.php
+new file mode 100644
+index 0000000..3e2c071
+--- /dev/null
++++ b/app/Mail/ApplicationConfirmationMail.php
+@@ -0,0 +1,13 @@
++<?php
++
++namespace App\Mail;
++
++use Illuminate\Mail\Mailable;
++
++class ApplicationConfirmationMail extends Mailable
++{
++    public function build(): self
++    {
++        return $this->subject('Application received')->text('mail.application-confirmation');
++    }
++}
+diff --git a/app/Models/RecruitmentReport.php b/app/Models/RecruitmentReport.php
+new file mode 100644
+index 0000000..5026dc0
+--- /dev/null
++++ b/app/Models/RecruitmentReport.php
+@@ -0,0 +1,27 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++
++class RecruitmentReport extends Model
++{
++    protected $guarded = ['*'];
++    protected $hidden = ['path', 'run_token', 'job_token'];
++
++    protected function casts(): array
++    {
++        return ['completed_at' => 'immutable_datetime'];
++    }
++
++    public function company(): BelongsTo
++    {
++        return $this->belongsTo(Company::class);
++    }
++
++    public function requester(): BelongsTo
++    {
++        return $this->belongsTo(User::class, 'requested_by');
++    }
++}
+diff --git a/app/Policies/RecruitmentReportPolicy.php b/app/Policies/RecruitmentReportPolicy.php
+new file mode 100644
+index 0000000..eaa6188
+--- /dev/null
++++ b/app/Policies/RecruitmentReportPolicy.php
+@@ -0,0 +1,19 @@
++<?php
++
++namespace App\Policies;
++
++use App\Models\RecruitmentReport;
++use App\Models\User;
++use Illuminate\Support\Facades\Gate;
++
++class RecruitmentReportPolicy
++{
++    public function view(User $user, RecruitmentReport $report): bool
++    {
++        if ((int) $report->requested_by !== (int) $user->id) {
++            return false;
++        }
++        $company = $report->company()->first();
++        return $company !== null && Gate::forUser($user)->allows('viewRecruitment', $company);
++    }
++}
+diff --git a/app/Services/RecruitmentNotificationDelivery.php b/app/Services/RecruitmentNotificationDelivery.php
+new file mode 100644
+index 0000000..ab0f12d
+--- /dev/null
++++ b/app/Services/RecruitmentNotificationDelivery.php
+@@ -0,0 +1,104 @@
++<?php
++
++namespace App\Services;
++
++use App\Mail\ApplicationConfirmationMail;
++use App\Models\JobApplication;
++use App\Models\User;
++use Illuminate\Database\UniqueConstraintViolationException;
++use Illuminate\Notifications\Notification;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Support\Facades\Mail;
++use Illuminate\Support\Facades\Notification as Notifications;
++use Illuminate\Support\Str;
++use Ramsey\Uuid\Uuid;
++use RuntimeException;
++use Throwable;
++
++class RecruitmentNotificationDelivery
++{
++    public function database(User $recipient, Notification $notification, int $applicationId): void
++    {
++        // Stable primary key for the logical effect, independent of job attempts.
++        $notification->id = $this->key($applicationId, $recipient->id, $notification::class);
++        if ($recipient->notifications()->whereKey($notification->id)->exists()) {
++            return;
++        }
++
++        try {
++            Notifications::sendNow($recipient, $notification, ['database']);
++        } catch (UniqueConstraintViolationException $exception) {
++            if (!$recipient->notifications()->whereKey($notification->id)->exists()) {
++                throw $exception;
++            }
++        }
++    }
++
++    public function confirmationMail(JobApplication $application, User $candidate): void
++    {
++        $key = $this->key($application->id, $candidate->id, 'confirmation-mail');
++        $token = (string) Str::uuid();
++
++        $claimed = DB::transaction(function () use ($key, $token, $application, $candidate): bool {
++            $now = now();
++            DB::table('recruitment_mail_deliveries')->upsert([[
++                'delivery_key' => $key,
++                'application_id' => $application->id,
++                'recipient_id' => $candidate->id,
++                'created_at' => $now,
++                'updated_at' => $now,
++            ]], ['delivery_key'], ['delivery_key']);
++            $delivery = DB::table('recruitment_mail_deliveries')->where('delivery_key', $key)
++                ->lockForUpdate()->first();
++            if (!$delivery || $delivery->sent_at !== null) {
++                return false;
++            }
++            if ($delivery->claimed_until && $now->lt($delivery->claimed_until)) {
++                throw new RuntimeException('Confirmation delivery is already claimed.');
++            }
++            DB::table('recruitment_mail_deliveries')->where('delivery_key', $key)->update([
++                'claim_token' => $token, 'claimed_until' => $now->copy()->addSeconds(120),
++                'updated_at' => $now,
++            ]);
++            return true;
++        });
++        if (!$claimed) {
++            return;
++        }
++
++        $claim = DB::table('recruitment_mail_deliveries')->where('delivery_key', $key)
++            ->where('claim_token', $token);
++        try {
++            // Re-check after claiming; never use a serialized email address.
++            $candidate = User::find($candidate->id);
++            $application = JobApplication::find($application->id);
++            if (!$candidate || !$application || !Gate::forUser($candidate)->allows('viewHistory', $application)) {
++                $claim->update(['claim_token' => null, 'claimed_until' => null, 'updated_at' => now()]);
++                return;
++            }
++            $mailer = config('recruitment.confirmation_mailer');
++            $transport = config("mail.mailers.{$mailer}.transport");
++            // Only the dedicated local array sink or a real explicit transport.
++            // Failover/round-robin could inadvertently include a logging mailer.
++            if (!in_array($transport, ['array', 'smtp', 'ses', 'ses-v2', 'postmark', 'resend', 'sendmail'], true)
++                || (app()->isProduction() && $transport === 'array')) {
++                throw new RuntimeException('Configure a non-logging confirmation mail transport.');
++            }
++            Mail::mailer($mailer)->to($candidate->email)->send(new ApplicationConfirmationMail);
++            // If the process dies after provider acceptance but before this write,
++            // retry may deliver another email. The provider has no idempotency key.
++            $claim->update([
++                'sent_at' => now(), 'claim_token' => null, 'claimed_until' => null, 'updated_at' => now(),
++            ]);
++        } catch (Throwable) {
++            $claim->update(['claim_token' => null, 'claimed_until' => null, 'updated_at' => now()]);
++            throw new RuntimeException('Confirmation mail delivery failed.');
++        }
++    }
++
++    private function key(int $applicationId, int $recipientId, string $effect): string
++    {
++        return Uuid::uuid5(Uuid::NAMESPACE_URL, "jobportal:application:{$applicationId}:recipient:{$recipientId}:{$effect}")->toString();
++    }
++}
+diff --git a/composer.json b/composer.json
+index 2ef3a94..bcecb10 100644
+--- a/composer.json
++++ b/composer.json
+@@ -44,7 +44,7 @@
+         ],
+         "dev": [
+             "Composer\\Config::disableProcessTimeout",
+-            "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74\" \"php artisan serve\" \"php artisan queue:listen --tries=1 --timeout=0\" \"php artisan pail --timeout=0\" \"npm run dev\" --names=server,queue,logs,vite --kill-others"
++            "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74\" \"php artisan serve\" \"php artisan queue:work --queue=notifications,default,reports --tries=5 --timeout=75\" \"php artisan pail --timeout=0\" \"npm run dev\" --names=server,queue,logs,vite --kill-others"
+         ],
+         "test": [
+             "@php artisan config:clear --ansi",
+diff --git a/config/mail.php b/config/mail.php
+index e32e88d..58a2000 100644
+--- a/config/mail.php
++++ b/config/mail.php
+@@ -45,7 +45,7 @@ return [
+             'port' => env('MAIL_PORT', 2525),
+             'username' => env('MAIL_USERNAME'),
+             'password' => env('MAIL_PASSWORD'),
+-            'timeout' => null,
++            'timeout' => (int) env('MAIL_TIMEOUT', 20),
+             'local_domain' => env('MAIL_EHLO_DOMAIN', parse_url((string) env('APP_URL', 'http://localhost'), PHP_URL_HOST)),
+         ],
+ 
+diff --git a/config/queue.php b/config/queue.php
+index 79c2c0a..fce5e87 100644
+--- a/config/queue.php
++++ b/config/queue.php
+@@ -40,8 +40,8 @@ return [
+             'connection' => env('DB_QUEUE_CONNECTION'),
+             'table' => env('DB_QUEUE_TABLE', 'jobs'),
+             'queue' => env('DB_QUEUE', 'default'),
+-            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 90),
+-            'after_commit' => false,
++            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 150),
++            'after_commit' => true,
+         ],
+ 
+         'beanstalkd' => [
+@@ -68,9 +68,9 @@ return [
+             'driver' => 'redis',
+             'connection' => env('REDIS_QUEUE_CONNECTION', 'default'),
+             'queue' => env('REDIS_QUEUE', 'default'),
+-            'retry_after' => (int) env('REDIS_QUEUE_RETRY_AFTER', 90),
++            'retry_after' => (int) env('REDIS_QUEUE_RETRY_AFTER', 150),
+             'block_for' => null,
+-            'after_commit' => false,
++            'after_commit' => true,
+         ],
+ 
+         'deferred' => [
+diff --git a/config/recruitment.php b/config/recruitment.php
+new file mode 100644
+index 0000000..d3324ea
+--- /dev/null
++++ b/config/recruitment.php
+@@ -0,0 +1,7 @@
++<?php
++
++return [
++    // Use an explicitly configured SMTP/provider transport for deployment.
++    // Array is a safe local/test sink; avoid logging recipient addresses.
++    'confirmation_mailer' => env('RECRUITMENT_CONFIRMATION_MAILER', 'array'),
++];
+diff --git a/database/migrations/2026_12_24_140000_create_recruitment_queue_tables.php b/database/migrations/2026_12_24_140000_create_recruitment_queue_tables.php
+new file mode 100644
+index 0000000..ce38099
+--- /dev/null
++++ b/database/migrations/2026_12_24_140000_create_recruitment_queue_tables.php
+@@ -0,0 +1,41 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::create('recruitment_mail_deliveries', function (Blueprint $table) {
++            $table->uuid('delivery_key')->primary();
++            $table->foreignId('application_id')->constrained('job_applications')->cascadeOnDelete();
++            $table->foreignId('recipient_id')->constrained('users')->cascadeOnDelete();
++            $table->uuid('claim_token')->nullable();
++            $table->timestamp('claimed_until')->nullable();
++            $table->timestamp('sent_at')->nullable();
++            $table->timestamps();
++            $table->unique(['application_id', 'recipient_id']);
++        });
++
++        Schema::create('recruitment_reports', function (Blueprint $table) {
++            $table->id();
++            $table->foreignId('company_id')->nullable()->constrained()->nullOnDelete();
++            $table->foreignId('requested_by')->nullable()->constrained('users')->nullOnDelete();
++            $table->string('status', 20)->default('pending');
++            $table->uuid('job_token')->nullable();
++            $table->uuid('run_token')->nullable();
++            $table->string('path')->nullable();
++            $table->timestamp('completed_at')->nullable();
++            $table->timestamps();
++            $table->index(['company_id', 'requested_by', 'status']);
++        });
++    }
++
++    public function down(): void
++    {
++        Schema::dropIfExists('recruitment_reports');
++        Schema::dropIfExists('recruitment_mail_deliveries');
++    }
++};
+diff --git a/docs/phase-5/phase-5-task-2.md b/docs/phase-5/phase-5-task-2.md
+new file mode 100644
+index 0000000..ad969e6
+--- /dev/null
++++ b/docs/phase-5/phase-5-task-2.md
+@@ -0,0 +1,107 @@
++# Phase 5 Task 2 — Jobs and database queues
++
++Base main: 025c806e07037dbfb0ee4d8cb4ab47908e5d23d9 (Task 1 committed).
++Existing jobs, failed_jobs and job_batches schemas were reviewed and reused.
++Phase 4/5 runtime acceptance remains unverified in the review environment.
++
++## Execution flow
++
++ApplicationSubmitted (after commit) → discovered NotifyApplicationSubmitted
++listener → SendApplicationConfirmation on notifications → database worker →
++candidate/recruiter database notifications and candidate confirmation email.
++This is a queued Job rather than a queued listener: existing events and Actions
++are unchanged. The job calls sendNow for database notifications and sends a
++Mailable within the worker, avoiding a second nested queued delivery.
++
++GenerateRecruitmentReport on reports exports only the existing authorized
++company counts (jobs, applications, each ATS status). No personal data or
++untrusted spreadsheet cells. The report row stores pending/processing/completed/
++failed/cancelled status; each attempt writes a server-generated UUID file on the
++private disk. A run token guards publication from stale attempts. Recheck the
++requester's current permission at generation, publication and every read/download.
++Only the original requester can read/download, even within the same company.
++
++Authenticated, verified web endpoints (session and CSRF):
++- POST /companies/{company}/recruitment-reports (202 status URL; 503 on enqueue error)
++- GET /recruitment-reports/{report} (JSON status, download URL when completed)
++- GET /recruitment-reports/{report}/download (private CSV)
++
++Use a session-authenticated client with the CSRF token; the POST body needs no
++company ID or report path. This task adds endpoints, not a new dashboard UI.
++
++## Delivery guarantees and limitations
++
++- Jobs carry IDs only; reload the application, initial history, current company
++  mapping, recipients and authorization before delivery. Deleted records are
++  no-ops; revoked recruiters receive nothing; revoked report requests cancel.
++- Database notification UUIDv5 is deterministic per application, recipient and
++  notification class; the existing notifications primary key prevents duplicate
++  inserts. This applies to new Task 2 notifications, not historical Task 1 UUIDs.
++  Do not replay historical events without a migration/reconciliation plan.
++- Unique mail delivery row per application and recipient; a transaction claims
++  the row with a token and 120s lease. Email runs outside the database transaction.
++  Mark sent only after the transport returns successfully; retry skips sent rows.
++  A crash between send and record, or ambiguous provider failure, can send a
++  duplicate. Email is at-least-once, not exactly-once; provider acceptance is not
++  proof of final delivery. A durable outbox is deferred to Phase 7.
++- Middleware reduces competing execution, but correctness uses unique database
++  constraints and token-guarded reports, not cache locks alone. A worker timeout
++  or infrastructure failure can leave unpublished report files for Task 6 cleanup.
++- Database/queue outage before enqueue can lose a committed event; the Phase 1
++  dispatch isolation remains, and no outbox guarantee is claimed. A report enqueue
++  failure records failed status where possible; submit a fresh report request.
++- Worker-generated failed_jobs messages are sanitized, with no exception chain or
++  CV/contact data in payloads. Infrastructure failures may still be logged by the
++  framework: deploy with APP_DEBUG=false, zend.exception_ignore_args=On, and no
++  SQL binding/SMTP transcript logging for workers. Use private/configured logs.
++- Candidate email uses the dedicated RECRUITMENT_CONFIRMATION_MAILER (array sink
++  by default for local/tests; no real email is sent by array). For real delivery
++  configure smtp with MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, scheme
++  and MAIL_FROM_ADDRESS securely in .env. The job refuses a logging transport
++  and refuses array in production. Never commit credentials.
++
++## Run locally (disposable data)
++
++    php artisan migrate
++    php artisan config:clear
++    php artisan event:clear
++    php artisan event:list
++    php artisan queue:work database --queue=notifications,default,reports --tries=5 --timeout=75
++
++Set QUEUE_CONNECTION=database, DB_QUEUE_RETRY_AFTER=150 and CACHE_STORE=database
++in local .env. Use a local mail catcher SMTP if inspecting mail, or the array
++sink for tests. Do not use the default log mailer for confirmation delivery.
++Worker job timeouts are 60s; lock/claim expiration 120s; retry_after 150s.
++Keep the timeout below retry_after and transport I/O timeout below job timeout.
++The composer dev command now consumes named queues. Do not also run another
++consumer unless intentional. Stop old workers prior to a config/code switch;
++restart after deployment and use a supervisor in production.
++
++    php artisan queue:failed
++    php artisan queue:retry <failed-job-uuid>
++    php artisan queue:restart
++
++A failed report can be retried from failed_jobs; it transitions back to processing.
++Inspect report state and disk access, not just whether the jobs row disappears.
++
++## Integration tests
++
++    php artisan test --filter=RecruitmentDatabaseQueueTest
++    php artisan test --filter=RecruitmentDomainEventsTest
++    php artisan test
++
++The new suite uses DatabaseMigrations (no wrapping test transaction),
++Queue/Notification/Mail fakes for assertions, and Artisan queue:work --once
++against the actual database queue. It verifies enqueue only after commit,
++worker delivery, replay, recipient revocation, deleted records, bounded reports,
++cross-tenant denial, mail failure/backoff/retry and a forced final report
++failure followed by queue:retry. The forced report test sets attempts to 4 to
++exercise the final-attempt path without waiting. Mail is faked in these tests;
++this does not prove an external transport works. Repeat under the Phase 4
++disposable MySQL gate with real MySQL and no production data. For separate
++process verification use a disposable local MySQL database, local SMTP capture
++and a real worker in a second terminal. Check jobs/failed_jobs rows before and
++after, then stop the worker. Record commit, database engine/version and results.
++
++Review workspace lacks PHP, Composer and MySQL; tests are written but NOT run.
++Only static patch checks were performed. No repository writes.
+diff --git a/phpunit.xml b/phpunit.xml
+index e7f0a48..fc4f981 100644
+--- a/phpunit.xml
++++ b/phpunit.xml
+@@ -27,6 +27,7 @@
+         <env name="DB_DATABASE" value=":memory:"/>
+         <env name="DB_URL" value=""/>
+         <env name="MAIL_MAILER" value="array"/>
++        <env name="RECRUITMENT_CONFIRMATION_MAILER" value="array" force="true"/>
+         <env name="QUEUE_CONNECTION" value="sync"/>
+         <env name="SESSION_DRIVER" value="array"/>
+         <env name="PULSE_ENABLED" value="false"/>
+diff --git a/resources/views/mail/application-confirmation.blade.php b/resources/views/mail/application-confirmation.blade.php
+new file mode 100644
+index 0000000..543788c
+--- /dev/null
++++ b/resources/views/mail/application-confirmation.blade.php
+@@ -0,0 +1,3 @@
++Your application was received.
++
++Sign in to JobPortal to view your application history.
+diff --git a/routes/web.php b/routes/web.php
+index 80d1a9e..509f694 100644
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -1,6 +1,7 @@
+ <?php
+ 
+ use App\Http\Controllers\RegistrationController;
++use App\Http\Controllers\RecruitmentReportController;
+ use App\Http\Controllers\EmailVerificationController;
+ use App\Http\Controllers\PasswordResetController;
+ 
+@@ -94,6 +95,13 @@ Route::middleware(["auth", "auth.session"])->group(function() {
+             ->middleware('throttle:60,1')->name('job-applications.status.update');
+         Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
+ 
++        Route::post('companies/{company}/recruitment-reports', [RecruitmentReportController::class, 'store'])
++            ->middleware('throttle:5,1')->name('recruitment-reports.store');
++        Route::get('recruitment-reports/{report}', [RecruitmentReportController::class, 'show'])
++            ->name('recruitment-reports.show');
++        Route::get('recruitment-reports/{report}/download', [RecruitmentReportController::class, 'download'])
++            ->name('recruitment-reports.download');
++
+         Route::get('recruiting-companies', [RecruitingCompanyController::class, 'index'])->name('recruiting-companies.index');
+         Route::resource("employer-job-post", EmployerJobPostController::class)
+             ->except("show"); 
+diff --git a/tests/Feature/RecruitmentDatabaseQueueTest.php b/tests/Feature/RecruitmentDatabaseQueueTest.php
+new file mode 100644
+index 0000000..32f00ce
+--- /dev/null
++++ b/tests/Feature/RecruitmentDatabaseQueueTest.php
+@@ -0,0 +1,257 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Actions\SubmitJobApplication;
++use App\Events\ApplicationSubmitted;
++use App\Events\CommittedEvents;
++use App\Jobs\GenerateRecruitmentReport;
++use App\Jobs\SendApplicationConfirmation;
++use App\Mail\ApplicationConfirmationMail;
++use App\Models\Employer;
++use App\Models\Job;
++use App\Models\JobApplication;
++use App\Models\RecruitmentReport;
++use App\Models\User;
++use App\Notifications\ApplicationConfirmation;
++use App\Notifications\RecruiterApplicationReceived;
++use App\Services\CompanyRecruitmentQueries;
++use Illuminate\Foundation\Testing\DatabaseMigrations;
++use Illuminate\Http\UploadedFile;
++use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Mail;
++use Illuminate\Support\Facades\Notification;
++use Illuminate\Support\Facades\Queue;
++use Illuminate\Support\Facades\Storage;
++use RuntimeException;
++use Tests\TestCase;
++
++class RecruitmentDatabaseQueueTest extends TestCase
++{
++    // Real commits and a real database queue, not an outer test transaction.
++    use DatabaseMigrations;
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++        config([
++            'queue.default' => 'database',
++            'queue.connections.database.connection' => null,
++            'queue.connections.database.after_commit' => true,
++            'queue.connections.database.retry_after' => 150,
++            'queue.failed.driver' => 'database-uuids',
++            'queue.failed.database' => config('database.default'),
++            'cache.default' => 'database',
++            'recruitment.confirmation_mailer' => 'array',
++        ]);
++        Mail::fake();
++        Storage::fake('private');
++    }
++
++    private function job(User $owner): Job
++    {
++        return Job::factory()->for(Employer::factory()->for($owner))->create();
++    }
++
++    private function submit(Job $job, User $candidate): JobApplication
++    {
++        return app(SubmitJobApplication::class)->execute($candidate, $job, ['expected_salary' => 50000],
++            UploadedFile::fake()->create('private-resume.pdf', 50, 'application/pdf'));
++    }
++
++    private function work(string $queue): void
++    {
++        // Artisan's actual database queue worker reserves, deserializes and executes one job.
++        Artisan::call('queue:work', [
++            'connection' => 'database', '--queue' => $queue, '--once' => true,
++            '--sleep' => 0, '--timeout' => 75, '--tries' => 5,
++        ]);
++    }
++
++    public function test_committed_event_pushes_only_scalar_payload_and_rollback_does_not_push(): void
++    {
++        Queue::fake();
++        $job = $this->job(User::factory()->create());
++        DB::transaction(function () use ($job) {
++            CommittedEvents::dispatch(new ApplicationSubmitted(1, $job->id, $job->company_id, 1));
++            Queue::assertNothingPushed();
++        });
++        Queue::assertPushedOn('notifications', SendApplicationConfirmation::class);
++
++        Queue::fake();
++        DB::beginTransaction();
++        try {
++            CommittedEvents::dispatch(new ApplicationSubmitted(2, $job->id, $job->company_id, 2));
++            Queue::assertNothingPushed();
++        } finally {
++            DB::rollBack();
++        }
++        Queue::assertNothingPushed();
++    }
++
++    public function test_real_worker_delivers_once_on_replay_and_rechecks_recipient_membership(): void
++    {
++        $owner = User::factory()->create();
++        $job = $this->job($owner);
++        $candidate = User::factory()->create();
++        $revoked = User::factory()->create();
++        $foreign = User::factory()->create();
++        $this->job($foreign);
++        $company = $job->company()->firstOrFail();
++        $company->users()->attach($revoked->id, ['role' => 'recruiter', 'status' => 'active']);
++
++        $application = $this->submit($job, $candidate);
++        $historyId = $application->statusHistory()->sole()->id;
++        $this->assertDatabaseCount('jobs', 1);
++        $this->assertDatabaseCount('notifications', 0);
++        Mail::assertNothingSent();
++
++        $payload = DB::table('jobs')->sole()->payload;
++        $this->assertStringNotContainsString($candidate->email, $payload);
++        $this->assertStringNotContainsString($candidate->name, $payload);
++        $this->assertStringNotContainsString($application->cv_path, $payload);
++        $this->assertStringNotContainsString('private-resume.pdf', $payload);
++
++        $company->users()->updateExistingPivot($revoked->id, ['status' => 'suspended']);
++        $this->work('notifications');
++        $this->assertDatabaseCount('jobs', 0);
++        $this->assertDatabaseCount('failed_jobs', 0);
++        $this->assertDatabaseCount('notifications', 2);
++        $this->assertSame(ApplicationConfirmation::class, $candidate->notifications()->sole()->type);
++        $this->assertSame(RecruiterApplicationReceived::class, $owner->notifications()->sole()->type);
++        $this->assertFalse($revoked->notifications()->exists());
++        $this->assertFalse($foreign->notifications()->exists());
++        Mail::assertSent(ApplicationConfirmationMail::class, fn ($mail) => $mail->hasTo($candidate->email));
++        $this->assertDatabaseCount('recruitment_mail_deliveries', 1);
++        $this->assertNotNull(DB::table('recruitment_mail_deliveries')->sole()->sent_at);
++
++        SendApplicationConfirmation::dispatch($application->id, $job->id, $company->id, $historyId)
++            ->onQueue('notifications');
++        $this->work('notifications');
++        $this->assertDatabaseCount('jobs', 0);
++        $this->assertDatabaseCount('notifications', 2);
++        $this->assertDatabaseCount('recruitment_mail_deliveries', 1);
++        Mail::assertSentCount(1);
++    }
++
++    public function test_notification_fake_and_deleted_application_are_handled(): void
++    {
++        Notification::fake();
++        $owner = User::factory()->create();
++        $job = $this->job($owner);
++        $candidate = User::factory()->create();
++        $application = $this->submit($job, $candidate);
++        Notification::assertNothingSent();
++        $this->work('notifications');
++        Notification::assertSentTo($candidate, ApplicationConfirmation::class);
++        Notification::assertSentTo($owner, RecruiterApplicationReceived::class);
++
++        $other = $this->submit($job, User::factory()->create());
++        $other->delete();
++        $this->work('notifications');
++        $this->assertDatabaseCount('jobs', 0);
++        $this->assertDatabaseCount('failed_jobs', 0);
++        Mail::assertSentCount(1);
++    }
++
++    public function test_mail_failure_releases_job_and_retry_preserves_database_notifications(): void
++    {
++        $owner = User::factory()->create();
++        $job = $this->job($owner);
++        $candidate = User::factory()->create();
++        $this->submit($job, $candidate);
++        // Intentionally disallow the configured mail transport.
++        config(['recruitment.confirmation_mailer' => 'log']);
++        $this->work('notifications');
++        $this->assertDatabaseCount('jobs', 1);
++        $this->assertDatabaseCount('notifications', 2);
++        $this->assertDatabaseCount('failed_jobs', 0);
++        $this->assertNull(DB::table('recruitment_mail_deliveries')->sole()->sent_at);
++        $this->assertSame(1, (int) DB::table('jobs')->sole()->attempts);
++        Mail::assertNothingSent();
++
++        // Advance queue availability rather than sleeping for the configured backoff.
++        DB::table('jobs')->where('queue', 'notifications')->update(['available_at' => now()->timestamp]);
++        config(['recruitment.confirmation_mailer' => 'array']);
++        $this->work('notifications');
++        $this->assertDatabaseCount('jobs', 0);
++        $this->assertDatabaseCount('notifications', 2);
++        $this->assertNotNull(DB::table('recruitment_mail_deliveries')->sole()->sent_at);
++        Mail::assertSentCount(1);
++    }
++
++    public function test_report_worker_exports_only_own_company_and_denies_foreign_access(): void
++    {
++        $owner = User::factory()->create();
++        $foreign = User::factory()->create();
++        $job = $this->job($owner);
++        $foreignJob = $this->job($foreign);
++        JobApplication::factory()->for($job)->create();
++        JobApplication::factory()->for($foreignJob)->count(3)->create();
++
++        $this->actingAs($foreign)->postJson(route('recruitment-reports.store', $job->company_id))->assertForbidden();
++        $created = $this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
++            ->assertAccepted()->assertJsonPath('status', 'pending');
++        $report = RecruitmentReport::findOrFail($created->json('id'));
++        $this->getJson(route('recruitment-reports.show', $report))->assertOk()->assertJsonPath('status', 'pending');
++        $this->get(route('recruitment-reports.download', $report))->assertNotFound();
++        $this->work('reports');
++        $report->refresh();
++        $this->assertSame('completed', $report->status);
++        $this->assertStringContainsString("applications,1\n", Storage::disk('private')->get($report->path));
++        $this->assertStringNotContainsString("applications,3\n", Storage::disk('private')->get($report->path));
++        $this->get(route('recruitment-reports.download', $report))->assertDownload();
++        $this->actingAs($foreign)->getJson(route('recruitment-reports.show', $report))->assertForbidden();
++        $this->get(route('recruitment-reports.download', $report))->assertForbidden();
++
++        $path = $report->path;
++        GenerateRecruitmentReport::dispatch($report->id)->onQueue('reports');
++        $this->work('reports');
++        $this->assertSame($path, $report->fresh()->path);
++        $this->assertCount(1, Storage::disk('private')->allFiles('reports/recruitment'));
++        $job->company()->firstOrFail()->users()->updateExistingPivot($owner->id, ['status' => 'suspended']);
++        $this->actingAs($owner)->get(route('recruitment-reports.download', $report))->assertForbidden();
++    }
++
++    public function test_revoked_requester_cancels_report_before_processing(): void
++    {
++        $owner = User::factory()->create();
++        $job = $this->job($owner);
++        $id = $this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
++            ->assertAccepted()->json('id');
++        $job->company()->firstOrFail()->users()->updateExistingPivot($owner->id, ['status' => 'suspended']);
++        $this->work('reports');
++        $this->assertSame('cancelled', RecruitmentReport::findOrFail($id)->status);
++        $this->assertEmpty(Storage::disk('private')->allFiles('reports/recruitment'));
++    }
++
++    public function test_real_failed_report_and_queue_retry(): void
++    {
++        $owner = User::factory()->create();
++        $job = $this->job($owner);
++        $id = $this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
++            ->assertAccepted()->json('id');
++        // Simulate worker arriving at the final allowed attempt; no waiting for backoff.
++        DB::table('jobs')->where('queue', 'reports')->update(['attempts' => 4]);
++        $queries = $this->mock(CompanyRecruitmentQueries::class);
++        $queries->shouldReceive('companyCounts')->once()->andThrow(new RuntimeException('private test failure marker'));
++        $this->work('reports');
++
++        $this->assertDatabaseCount('jobs', 0);
++        $failed = DB::table('failed_jobs')->sole();
++        $this->assertStringNotContainsString('private test failure marker', $failed->exception);
++        $this->assertSame('failed', RecruitmentReport::findOrFail($id)->status);
++        $this->assertEmpty(Storage::disk('private')->allFiles('reports/recruitment'));
++        $this->app->forgetInstance(CompanyRecruitmentQueries::class);
++
++        $this->assertSame(0, Artisan::call('queue:retry', ['id' => [$failed->uuid]]));
++        $this->assertDatabaseCount('jobs', 1);
++        $this->work('reports');
++        $this->assertDatabaseCount('jobs', 0);
++        $this->assertDatabaseCount('failed_jobs', 0);
++        $report = RecruitmentReport::findOrFail($id);
++        $this->assertSame('completed', $report->status);
++        Storage::disk('private')->assertExists($report->path);
++    }
++}
+diff --git a/tests/Support/phase-five-entry-gate.sh b/tests/Support/phase-five-entry-gate.sh
+index 14d30b3..0454579 100644
+--- a/tests/Support/phase-five-entry-gate.sh
++++ b/tests/Support/phase-five-entry-gate.sh
+@@ -26,7 +26,7 @@ export APP_ENV=testing APP_DEBUG=false
+ export APP_KEY="$(php -r 'echo "base64:".base64_encode(random_bytes(32));')"
+ export APP_URL=http://localhost
+ export APP_MAINTENANCE_DRIVER=file CACHE_STORE=array SESSION_DRIVER=array
+-export MAIL_MAILER=array QUEUE_CONNECTION=sync BROADCAST_CONNECTION=null
++export MAIL_MAILER=array RECRUITMENT_CONFIRMATION_MAILER=array QUEUE_CONNECTION=sync BROADCAST_CONNECTION=null
+ export BCRYPT_ROUNDS=4 DB_URL= DB_SOCKET= DB_FOREIGN_KEYS=true
+ export DB_HOST=127.0.0.1 DB_PORT="${GATE_MYSQL_PORT:-3306}"
+ export DB_USERNAME="$GATE_MYSQL_USER" DB_PASSWORD="$GATE_MYSQL_PASSWORD"
