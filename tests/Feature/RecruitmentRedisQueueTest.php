@@ -9,6 +9,7 @@ use App\Models\Employer;
 use App\Models\Job;
 use App\Models\RecruitmentReport;
 use App\Models\User;
+use App\Services\CompanyRecruitmentQueries;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -17,6 +18,9 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Laravel\Horizon\Contracts\JobRepository;
+use Laravel\Horizon\Horizon;
+use RuntimeException;
 use Tests\TestCase;
 
 class RecruitmentRedisQueueTest extends TestCase
@@ -61,6 +65,11 @@ class RecruitmentRedisQueueTest extends TestCase
             'cache.stores.redis.lock_connection' => 'queue_locks',
             'recruitment.confirmation_mailer' => 'array',
         ]);
+        // Installing Horizon replaces the Redis queue connector. Isolate its
+        // metadata as well as the original queue/cache/lock namespaces.
+        $this->assertSame('127.0.0.1', config('database.redis.horizon_meta.host'));
+        config(['horizon.prefix' => $this->prefix.'horizon:']);
+        Horizon::use('horizon_meta');
         // Reset managers before constructing new connections/stores so the
         // effective prefix and selected DB are from this test's configuration.
         Redis::clearResolvedInstance('redis');
@@ -75,6 +84,12 @@ class RecruitmentRedisQueueTest extends TestCase
         foreach (['queue', 'cache', 'queue_locks'] as $name) {
             $this->assertSame($this->prefix.$name.':', Redis::connection($name)->client()->getOption(\Redis::OPT_PREFIX));
         }
+        $metadata = Redis::connection('horizon')->client();
+        $this->assertSame($this->prefix.'horizon:', $metadata->getOption(\Redis::OPT_PREFIX));
+        $this->assertSame(Redis::connection('queue')->client()->info('server')['run_id'], $metadata->info('server')['run_id']);
+        $this->assertNotContains($metadata->getDBNum(), [
+            Redis::connection('queue')->client()->getDBNum(), Redis::connection('queue_locks')->client()->getDBNum(),
+        ]);
         $this->assertSame(0, Artisan::call('jobs:redis-check'), Artisan::output());
         $this->redisReady = true;
         $this->assertSame(0, Artisan::call('migrate', ['--force' => true]));
@@ -90,6 +105,30 @@ class RecruitmentRedisQueueTest extends TestCase
                 foreach (['notifications', 'reports'] as $queue) {
                     Queue::connection('redis')->clear($queue);
                 }
+                // Horizon maintains additional monitoring keys, including
+                // non-expiring sorted sets. Clean ONLY this test's namespace.
+                $metadata = Redis::connection('horizon')->client();
+                $prefix = $this->prefix.'horizon:';
+                if ($metadata->getOption(\Redis::OPT_PREFIX) === $prefix) {
+                    $metadata->setOption(\Redis::OPT_PREFIX, '');
+                    try {
+                        $cursor = null;
+                        $keys = [];
+                        do {
+                            $batch = $metadata->scan($cursor, $prefix.'*', 100);
+                            foreach ($batch ?: [] as $key) {
+                                if (str_starts_with($key, $prefix)) {
+                                    $keys[] = $key;
+                                }
+                            }
+                        } while ($cursor !== 0 && $cursor !== null);
+                        foreach (array_chunk($keys, 100) as $batch) {
+                            $metadata->del($batch);
+                        }
+                    } finally {
+                        $metadata->setOption(\Redis::OPT_PREFIX, $prefix);
+                    }
+                }
             }
         } finally {
             parent::tearDown();
@@ -98,7 +137,7 @@ class RecruitmentRedisQueueTest extends TestCase
 
     private function work(string $queue): void
     {
-        $this->assertSame(0, Artisan::call('queue:work', [
+        $this->assertSame(0, Artisan::call('horizon:work', [
             'connection' => 'redis', '--queue' => $queue, '--once' => true,
             '--sleep' => 0, '--timeout' => 75, '--tries' => 5,
         ]));
@@ -115,8 +154,11 @@ class RecruitmentRedisQueueTest extends TestCase
         $this->assertDatabaseCount('notifications', 0);
         $this->assertSame(1, Queue::connection('redis')->size('notifications'));
         Mail::assertNothingSent();
+        $repository = app(JobRepository::class);
+        $this->assertCount(1, $repository->getPending());
 
         $this->work('notifications');
+        $this->assertCount(1, $repository->getCompleted());
         $this->assertSame(0, Queue::connection('redis')->size('notifications'));
         $this->assertDatabaseCount('failed_jobs', 0);
         $this->assertDatabaseCount('notifications', 2);
@@ -183,6 +225,70 @@ class RecruitmentRedisQueueTest extends TestCase
         Mail::assertSentCount(1);
     }
 
+    public function test_horizon_failed_report_is_visible_and_dashboard_retry_completes_it(): void
+    {
+        $owner = User::factory()->create();
+        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
+        $id = $this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
+            ->assertAccepted()->json('id');
+        $repository = app(JobRepository::class);
+        $pending = $repository->getPending()->sole();
+        $jobId = $pending->id;
+
+        // Consume four real reservations without running business logic,
+        // then force the final allowed attempt to fail (no backoff sleeps).
+        for ($attempt = 1; $attempt <= 4; $attempt++) {
+            $reserved = Queue::connection('redis')->pop('reports');
+            $this->assertNotNull($reserved);
+            $this->assertSame($attempt, $reserved->attempts());
+            $reserved->release(0);
+        }
+        $queries = $this->mock(CompanyRecruitmentQueries::class);
+        $queries->shouldReceive('companyCounts')->once()->andThrow(new RuntimeException('controlled failure'));
+        $this->work('reports');
+        $this->assertSame('failed', RecruitmentReport::findOrFail($id)->status);
+        $this->assertNotNull($repository->findFailed($jobId));
+        $this->assertDatabaseCount('failed_jobs', 1);
+        $this->app->forgetInstance(CompanyRecruitmentQueries::class);
+
+        $admin = User::factory()->create();
+        $admin->forceFill(['is_platform_admin' => true])->save();
+        $this->actingAs($admin)->postJson(route('horizon.retry-jobs.show', $jobId))->assertSuccessful();
+        $this->assertSame(1, Queue::connection('redis')->size('reports'));
+        $this->work('reports');
+        $report = RecruitmentReport::findOrFail($id);
+        $this->assertSame('completed', $report->status);
+        Storage::disk('private')->assertExists($report->path);
+        $this->assertSame(0, Queue::connection('redis')->size('reports'));
+        $this->assertCount(1, $repository->getCompleted());
+        // Horizon retains the original failed attempt as operational history.
+    }
+
+    public function test_horizon_worker_recovers_expired_unacknowledged_reservation(): void
+    {
+        $owner = User::factory()->create();
+        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
+        $id = $this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
+            ->assertAccepted()->json('id');
+
+        // Model worker loss after reservation without acknowledging the job.
+        $abandoned = Queue::connection('redis')->pop('reports');
+        $this->assertNotNull($abandoned);
+        $redis = Redis::connection('queue');
+        $key = 'queues:reports:reserved';
+        $members = $redis->zrange($key, 0, -1);
+        $this->assertCount(1, $members);
+        // Advance only an isolated test reservation to avoid a 150-second wait.
+        $redis->zadd($key, now()->timestamp - 1, $members[0]);
+        $this->work('reports');
+
+        $report = RecruitmentReport::findOrFail($id);
+        $this->assertSame('completed', $report->status);
+        Storage::disk('private')->assertExists($report->path);
+        $this->assertCount(1, Storage::disk('private')->allFiles('reports/recruitment'));
+        $this->assertSame(0, Queue::connection('redis')->size('reports'));
+    }
+
     public function test_small_report_queue_workload_records_measured_throughput(): void
     {
         $owner = User::factory()->create();
@@ -207,6 +313,6 @@ class RecruitmentRedisQueueTest extends TestCase
         $this->assertSame(10, RecruitmentReport::query()->whereIn('id', $ids)->where('status', 'completed')->count());
         $this->assertSame(0, Queue::connection('redis')->size('reports'));
         $this->assertDatabaseCount('failed_jobs', 0);
-        fwrite(STDOUT, sprintf("\nRedis report worker: 10 reports in %.3fs (%.2f reports/s)\n", $seconds, 10 / $seconds));
+        fwrite(STDOUT, sprintf("\nHorizon report worker: 10 reports in %.3fs (%.2f reports/s)\n", $seconds, 10 / $seconds));
     }
 }

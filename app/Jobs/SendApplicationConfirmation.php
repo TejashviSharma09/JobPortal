@@ -30,6 +30,11 @@ class SendApplicationConfirmation implements ShouldQueue
         public readonly int $historyId,
     ) {}
 
+    public function tags(): array
+    {
+        return ['recruitment', 'notifications', 'application-confirmation'];
+    }
+
     public function backoff(): array
     {
         return [15, 60, 120, 180];

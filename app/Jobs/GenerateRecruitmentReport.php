@@ -29,6 +29,11 @@ class GenerateRecruitmentReport implements ShouldQueue
         $this->jobToken = (string) Str::uuid();
     }
 
+    public function tags(): array
+    {
+        return ['recruitment', 'reports', 'generate-report'];
+    }
+
     public function backoff(): array
     {
         return [15, 60, 120, 180];

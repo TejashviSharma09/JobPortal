@@ -1,0 +1,918 @@
+diff --git a/.env.example b/.env.example
+index fa90391..51964e2 100644
+--- a/.env.example
++++ b/.env.example
+@@ -61,6 +61,9 @@ REDIS_QUEUE_PORT=6379
+ REDIS_QUEUE_DB=0
+ REDIS_QUEUE_PREFIX=jobportal:queue:
+ REDIS_LOCK_DB=2
++REDIS_HORIZON_DB=3
++HORIZON_PREFIX=jobportal:horizon:
++HORIZON_NAME=JobPortal
+ REDIS_LOCK_PREFIX=jobportal:locks:
+ REDIS_CACHE_HOST=127.0.0.1
+ REDIS_CACHE_PORT=6380
+diff --git a/app/Console/Commands/VerifyHorizon.php b/app/Console/Commands/VerifyHorizon.php
+new file mode 100644
+index 0000000..741b35c
+--- /dev/null
++++ b/app/Console/Commands/VerifyHorizon.php
+@@ -0,0 +1,80 @@
++<?php
++
++namespace App\Console\Commands;
++
++use Illuminate\Console\Command;
++use Illuminate\Support\Facades\Redis;
++use Throwable;
++
++class VerifyHorizon extends Command
++{
++    protected $signature = 'jobs:horizon-check';
++
++    protected $description = 'Verify Horizon configuration before starting the local or supervised master';
++
++    public function handle(): int
++    {
++        if (!extension_loaded('pcntl') || !extension_loaded('posix') || !extension_loaded('redis')) {
++            $this->error('Horizon requires the CLI pcntl, posix and PhpRedis extensions.');
++            return self::FAILURE;
++        }
++        if (config('queue.default') !== 'redis' || config('horizon.use') !== 'horizon_meta') {
++            $this->error('Set QUEUE_CONNECTION=redis after draining the database queue.');
++            return self::FAILURE;
++        }
++        if ($this->call('jobs:database-queue-status', ['--require-empty' => true]) !== self::SUCCESS
++            || $this->call('jobs:redis-check') !== self::SUCCESS) {
++            return self::FAILURE;
++        }
++        $env = $this->laravel->environment();
++        $overrides = config("horizon.environments.{$env}");
++        if (!is_array($overrides)) {
++            $this->error('No Horizon supervisor plan for this environment.');
++            return self::FAILURE;
++        }
++        $queues = [];
++        foreach ($overrides as $name => $override) {
++            $supervisor = array_replace(config("horizon.defaults.{$name}", []), $override);
++            if (($supervisor['connection'] ?? null) !== 'redis'
++                || ($supervisor['timeout'] ?? 0) <= 60
++                || $supervisor['timeout'] >= (int) config('queue.connections.redis.retry_after')
++                || ($supervisor['maxProcesses'] ?? 0) < 1) {
++                $this->error('Invalid supervisor connection, timeout or process count.');
++                return self::FAILURE;
++            }
++            $queues = array_merge($queues, $supervisor['queue'] ?? []);
++        }
++        sort($queues);
++        if ($queues !== ['default', 'notifications', 'reports']) {
++            $this->error('Each of the three recruitment queues must have exactly one supervisor.');
++            return self::FAILURE;
++        }
++
++        try {
++            $queue = Redis::connection('queue')->client();
++            $locks = Redis::connection('queue_locks')->client();
++            $horizon = Redis::connection('horizon')->client();
++            $queueId = $queue->info('server')['run_id'] ?? null;
++            $metadataId = $horizon->info('server')['run_id'] ?? null;
++            $metadataPrefix = $horizon->getOption(\Redis::OPT_PREFIX);
++            if (!$queueId || $queueId !== $metadataId
++                || in_array($horizon->getDBNum(), [$queue->getDBNum(), $locks->getDBNum()], true)
++                || !is_string($metadataPrefix) || $metadataPrefix === ''
++                || $metadataPrefix !== config('horizon.prefix')
++                || in_array($metadataPrefix, [
++                    $queue->getOption(\Redis::OPT_PREFIX), $locks->getOption(\Redis::OPT_PREFIX),
++                ], true)
++                || !$horizon->ping()) {
++                $this->error('Horizon metadata must use another DB and its own prefix on the durable queue instance.');
++                return self::FAILURE;
++            }
++        } catch (Throwable) {
++            $this->error('Unable to verify Horizon metadata connectivity.');
++            return self::FAILURE;
++        }
++
++        $this->info('PASS: Horizon supervisor configuration and durable Redis metadata verified.');
++        $this->warn('Check that no standalone Redis workers are running before starting Horizon.');
++        return self::SUCCESS;
++    }
++}
+diff --git a/app/Jobs/GenerateRecruitmentReport.php b/app/Jobs/GenerateRecruitmentReport.php
+index 76d4ae8..7075420 100644
+--- a/app/Jobs/GenerateRecruitmentReport.php
++++ b/app/Jobs/GenerateRecruitmentReport.php
+@@ -29,6 +29,11 @@ class GenerateRecruitmentReport implements ShouldQueue
+         $this->jobToken = (string) Str::uuid();
+     }
+ 
++    public function tags(): array
++    {
++        return ['recruitment', 'reports', 'generate-report'];
++    }
++
+     public function backoff(): array
+     {
+         return [15, 60, 120, 180];
+diff --git a/app/Jobs/SendApplicationConfirmation.php b/app/Jobs/SendApplicationConfirmation.php
+index 24d1764..378699e 100644
+--- a/app/Jobs/SendApplicationConfirmation.php
++++ b/app/Jobs/SendApplicationConfirmation.php
+@@ -30,6 +30,11 @@ class SendApplicationConfirmation implements ShouldQueue
+         public readonly int $historyId,
+     ) {}
+ 
++    public function tags(): array
++    {
++        return ['recruitment', 'notifications', 'application-confirmation'];
++    }
++
+     public function backoff(): array
+     {
+         return [15, 60, 120, 180];
+diff --git a/app/Providers/HorizonServiceProvider.php b/app/Providers/HorizonServiceProvider.php
+new file mode 100644
+index 0000000..63e1e79
+--- /dev/null
++++ b/app/Providers/HorizonServiceProvider.php
+@@ -0,0 +1,29 @@
++<?php
++
++namespace App\Providers;
++
++use App\Models\User;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Gate;
++use Laravel\Horizon\Horizon;
++use Laravel\Horizon\HorizonApplicationServiceProvider;
++
++class HorizonServiceProvider extends HorizonApplicationServiceProvider
++{
++    protected function gate(): void
++    {
++        Gate::define('viewHorizon', fn (User $user): bool =>
++            Gate::forUser($user)->allows('access-platform-admin'));
++    }
++
++    protected function authorization(): void
++    {
++        $this->gate();
++
++        // No local-environment bypass. Use the existing fresh DB-backed
++        // platform-admin gate; recruiter/owner/admin membership is not enough.
++        Horizon::auth(fn (Request $request): bool =>
++            $request->user() instanceof User
++            && Gate::forUser($request->user())->allows('viewHorizon'));
++    }
++}
+diff --git a/bootstrap/providers.php b/bootstrap/providers.php
+index fc94ae6..2345aa6 100644
+--- a/bootstrap/providers.php
++++ b/bootstrap/providers.php
+@@ -1,7 +1,9 @@
+ <?php
+ 
+ use App\Providers\AppServiceProvider;
++use App\Providers\HorizonServiceProvider;
+ 
+ return [
+     AppServiceProvider::class,
++    HorizonServiceProvider::class,
+ ];
+diff --git a/composer.json b/composer.json
+index bcecb10..ecd39af 100644
+--- a/composer.json
++++ b/composer.json
+@@ -44,7 +44,16 @@
+         ],
+         "dev": [
+             "Composer\\Config::disableProcessTimeout",
+-            "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74\" \"php artisan serve\" \"php artisan queue:work --queue=notifications,default,reports --tries=5 --timeout=75\" \"php artisan pail --timeout=0\" \"npm run dev\" --names=server,queue,logs,vite --kill-others"
++            "npx concurrently -c \"#93c5fd,#fca5a5,#fdba74\" \"php artisan serve\" \"php artisan pail --timeout=0\" \"npm run dev\" --names=server,logs,vite --kill-others"
++        ],
++        "queue:horizon": [
++            "Composer\\Config::disableProcessTimeout",
++            "@php artisan jobs:horizon-check",
++            "@php artisan horizon"
++        ],
++        "queue:database": [
++            "Composer\\Config::disableProcessTimeout",
++            "@php artisan queue:work database --queue=notifications,default,reports --tries=5 --timeout=75"
+         ],
+         "test": [
+             "@php artisan config:clear --ansi",
+diff --git a/config/database.php b/config/database.php
+index 7f319bc..c7ff294 100644
+--- a/config/database.php
++++ b/config/database.php
+@@ -207,6 +207,20 @@ return [
+             'options' => ['persistent' => false],
+         ],
+ 
++        // Horizon copies this into its reserved "horizon" connection and
++        // supplies its own options.prefix. Do NOT set a top-level prefix here:
++        // PhpRedis would otherwise override Horizon's generated prefix.
++        'horizon_meta' => [
++            'host' => env('REDIS_QUEUE_HOST', '127.0.0.1'),
++            'username' => env('REDIS_QUEUE_USERNAME'),
++            'password' => env('REDIS_QUEUE_PASSWORD'),
++            'port' => (int) env('REDIS_QUEUE_PORT', 6379),
++            'database' => (int) env('REDIS_HORIZON_DB', 3),
++            'timeout' => (float) env('REDIS_CONNECT_TIMEOUT', 2),
++            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
++            'options' => ['persistent' => false],
++        ],
++
+     ],
+ 
+ ];
+diff --git a/config/horizon.php b/config/horizon.php
+new file mode 100644
+index 0000000..7faec60
+--- /dev/null
++++ b/config/horizon.php
+@@ -0,0 +1,110 @@
++<?php
++
++return [
++    'name' => env('HORIZON_NAME', 'JobPortal'),
++    'domain' => env('HORIZON_DOMAIN'),
++    'path' => env('HORIZON_PATH', 'horizon'),
++
++    // Horizon creates its reserved "horizon" Redis connection from this.
++    // Durable server, separate logical DB and Horizon-owned prefix.
++    'use' => 'horizon_meta',
++    'prefix' => env('HORIZON_PREFIX', 'jobportal:horizon:'),
++
++    // Covers the SPA, JSON APIs and retry/monitoring mutation endpoints.
++    'middleware' => ['web', 'auth', 'auth.session', 'verified', 'can:viewHorizon'],
++
++    'waits' => [
++        'redis:notifications' => 30,
++        'redis:default' => 60,
++        'redis:reports' => 120,
++    ],
++
++    // Minutes. Keep operational data bounded, especially on noeviction Redis.
++    'trim' => [
++        'recent' => 60,
++        'pending' => 60,
++        'completed' => 60,
++        'recent_failed' => 1440,
++        'failed' => 10080,
++        'monitored' => 1440,
++    ],
++
++    'silenced' => [],
++    'silenced_tags' => [],
++
++    // 288 five-minute snapshots ≈ 24 hours.
++    'metrics' => ['trim_snapshots' => ['job' => 288, 'queue' => 288]],
++    'fast_termination' => false,
++    'memory_limit' => 64,
++
++    // Each named queue receives dedicated capacity; slow reports cannot
++    // occupy notification workers. Job-specific tries/backoff override these.
++    'defaults' => [
++        'notifications-supervisor' => [
++            'connection' => 'redis',
++            'queue' => ['notifications'],
++            'balance' => 'auto',
++            'autoScalingStrategy' => 'time',
++            'minProcesses' => 1,
++            'maxProcesses' => 2,
++            'balanceMaxShift' => 1,
++            'balanceCooldown' => 3,
++            'maxTime' => 3600,
++            'maxJobs' => 500,
++            'memory' => 128,
++            'tries' => 5,
++            'backoff' => 15,
++            'timeout' => 75,
++            'nice' => 0,
++            'sleep' => 1,
++        ],
++        'default-supervisor' => [
++            'connection' => 'redis',
++            'queue' => ['default'],
++            'balance' => 'simple',
++            'maxProcesses' => 1,
++            'maxTime' => 3600,
++            'maxJobs' => 500,
++            'memory' => 128,
++            'tries' => 5,
++            'backoff' => 15,
++            'timeout' => 75,
++            'nice' => 0,
++            'sleep' => 1,
++        ],
++        'reports-supervisor' => [
++            'connection' => 'redis',
++            'queue' => ['reports'],
++            'balance' => 'simple',
++            'maxProcesses' => 1,
++            'maxTime' => 3600,
++            'maxJobs' => 100,
++            'memory' => 128,
++            'tries' => 5,
++            'backoff' => 15,
++            'timeout' => 75,
++            'nice' => 5,
++            'sleep' => 1,
++        ],
++    ],
++
++    'environments' => [
++        'local' => [
++            'notifications-supervisor' => ['maxProcesses' => 2],
++            'default-supervisor' => ['maxProcesses' => 1],
++            'reports-supervisor' => ['maxProcesses' => 1],
++        ],
++        'staging' => [
++            'notifications-supervisor' => ['maxProcesses' => 2],
++            'default-supervisor' => ['maxProcesses' => 1],
++            'reports-supervisor' => ['maxProcesses' => 1],
++        ],
++        'production' => [
++            'notifications-supervisor' => ['maxProcesses' => 3],
++            'default-supervisor' => ['maxProcesses' => 2],
++            'reports-supervisor' => ['maxProcesses' => 1],
++        ],
++    ],
++
++    'watch' => ['app', 'bootstrap', 'config/**/*.php', 'routes', 'composer.lock', 'composer.json', '.env'],
++];
+diff --git a/deploy/supervisor/jobportal-horizon.conf.example b/deploy/supervisor/jobportal-horizon.conf.example
+new file mode 100644
+index 0000000..3ff8a06
+--- /dev/null
++++ b/deploy/supervisor/jobportal-horizon.conf.example
+@@ -0,0 +1,18 @@
++; Example only: replace the paths and service user for your VPS.
++; Set QUEUE_CONNECTION=redis and verify jobs:horizon-check before enabling.
++[program:jobportal-horizon]
++process_name=%(program_name)s
++directory=/var/www/jobportal
++command=/usr/bin/php /var/www/jobportal/artisan horizon
++user=www-data
++numprocs=1
++autostart=true
++autorestart=true
++startsecs=5
++stopsignal=TERM
++stopwaitsecs=180
++killasgroup=true
++redirect_stderr=true
++stdout_logfile=/var/www/jobportal/storage/logs/horizon-worker.log
++stdout_logfile_maxbytes=10MB
++stdout_logfile_backups=3
+diff --git a/docs/phase-5/phase-5-task-4.md b/docs/phase-5/phase-5-task-4.md
+new file mode 100644
+index 0000000..90344fb
+--- /dev/null
++++ b/docs/phase-5/phase-5-task-4.md
+@@ -0,0 +1,208 @@
++# Phase 5 Task 4 — Laravel Horizon
++
++Base main: bccf28f51b2a84831b54bc05cbe2fea25be5a0e6 (Task 3 committed).
++Locked Laravel v12.70.1, Symfony Process v7.4.21, Carbon 3.15.0, UUID 4.9.4.
++Horizon v5.52.0 supports PHP ^8.2, Illuminate ^12|^13, Symfony Process
++^7.4.5|^8.0.5 and requires ext-json, ext-pcntl and ext-posix, plus the Redis
++driver already chosen in Task 3. Composer must resolve the actual dependency
++graph, including laravel/sentinel. No dependency lock is fabricated.
++
++Official docs: https://laravel.com/docs/12.x/horizon
++Package metadata: https://packagist.org/packages/laravel/horizon
++
++## 1. Install dependencies before applying the patch
++
++From a clean checkout of main, stop active workers/producers first.
++
++    php -v
++    php -m | grep -E 'redis|pcntl|posix|json'
++    composer require 'laravel/horizon:^5.52' --dry-run
++    composer require 'laravel/horizon:^5.52'
++    composer show laravel/horizon
++    composer check-platform-reqs
++
++Review Composer's actual changes and commit composer.json + composer.lock.
++Do not ignore platform requirements or force unrelated package upgrades.
++The patch supplies the customized config/horizon.php, application
++HorizonServiceProvider, and Laravel 12 bootstrap/providers.php registration
++equivalent to publishing the standard install scaffolding. Apply it AFTER
++composer require (the composer.json patch edits scripts, not requires).
++Do not run horizon:install --force or overwrite the customized files. If
++learning the standard installer, run php artisan horizon:install in a separate
++disposable checkout; this patch already delivers its customized equivalents.
++
++    git apply --check JobPortal-phase5-task4.patch
++    git apply JobPortal-phase5-task4.patch
++    php artisan config:clear
++    php artisan route:clear
++    php artisan event:clear
++    php artisan route:list --path=horizon
++
++## 2. Runtime topology and supervisors
++
++Task 3 queue Redis is durable and non-evicting; cache Redis is separate. Horizon
++metadata uses 'horizon_meta' (the package constructs its reserved 'horizon'
++connection), queue server DB 3, own HORIZON_PREFIX. Do not set a top-level
++prefix on horizon_meta (PhpRedis would override Horizon's generated prefix).
++Use environment-specific prefixes and DBs and do not share a production
++Redis with disposable tests.
++
++| Supervisor | Queues | Balancing | Local | Production starter |
++| --- | --- | --- | --- | --- |
++| notifications-supervisor | notifications | auto/time | 1–2 | 1–3 |
++| default-supervisor | default | simple | 1 | 2 |
++| reports-supervisor | reports | simple | 1 | 1 |
++
++Dedicated capacity prevents reports from taking notification worker slots;
++reports have a higher Unix nice value. This is not global preemptive priority.
++Tune maxProcesses based on real CPU, memory, DB connections and queue wait,
++not arbitrary scale. Each supervisor has 75s timeout, 5 tries, 15s fallback
++backoff. Existing jobs retain 60s timeout, tries=5, backoff [15,60,120,180].
++120s overlap lock/claim, 150s retry_after. Never make supervisor timeout lower
++than an individual job timeout or greater than/equal to retry_after.
++No duplication of job middleware, DB uniqueness or mail claims.
++
++Copy new variables from .env.example manually; don't overwrite your .env.
++
++    QUEUE_CONNECTION=redis
++    REDIS_QUEUE_CONNECTION=queue
++    REDIS_HORIZON_DB=3
++    HORIZON_PREFIX=jobportal:horizon:
++    HORIZON_NAME=JobPortal
++
++CACHE_STORE can remain database or Redis independently. Start Task 3 Compose
++services and verify previous database-to-Redis drain; don't abandon pending
++or failed database jobs. Stop standalone Redis queue:work/listen processes
++gracefully before starting Horizon. Horizon always consumes Redis regardless
++of default queue, so the preflight requires queue.default=redis.
++
++    docker compose -f compose.redis.yml up -d --wait
++    php artisan config:clear
++    php artisan jobs:horizon-check
++    php artisan horizon
++
++Or use composer queue:horizon (runs preflight first). Composer dev now runs
++web server/logs/Vite ONLY. Run a worker separately. For database-only regression
++use composer queue:database explicitly, not alongside a Redis Horizon master
++unless intentionally draining distinct backends. Stop old producers/workers
++before changing queue/cache configuration as documented in Task 3.
++
++## 3. Dashboard authorization and monitoring
++
++Open /horizon as a verified platform admin. Existing access-platform-admin
++gate is evaluated against current database state. Web/auth/auth.session/
++verified/can:viewHorizon middleware covers all dashboard routes including
++JSON and retry/monitoring endpoints; Horizon's auth callback also checks
++the same gate, with no local bypass. Use the existing platform-admin
++provisioning command (check php artisan list and its --help) rather than
++hard-coded email allowlists. Guest, candidate, company owner/recruiter/admin,
++unverified admin, and revoked admin must not access operational data.
++Do not expose Horizon publicly just because it is authorized; use HTTPS and
++restrict network access in production. Job tags are static categorical tags,
++never user IDs, applicant names, emails, CV contents or CV paths. Horizon
++stores job payloads and failures; only trusted platform admins should see them.
++
++Observe supervisors, queues, pending/recent/completed/failed jobs, wait times
++and metrics. Metrics snapshots:
++
++    php artisan horizon:snapshot
++    php artisan schedule:list
++    php artisan schedule:work
++
++The only new scheduled task is horizon:snapshot every five minutes, when
++QUEUE_CONNECTION=redis, with shared-cache scheduler locks. Use normal cron
++schedule:run each minute for deployment; never run cron and schedule:work
++concurrently unless intentional. No digest/expiry business scheduler yet.
++Snapshot retention 288 (= 24h at 5-minute intervals), recent 60 min, failed
++7 days. Horizon metadata is operational history not business truth or an
++outbox. The MySQL failed_jobs table persists independently; retention policy
++for it follows later. Monitor Redis memory because Horizon metadata shares
++the non-evicting queue instance. Do not use horizon:clear or FLUSHDB to fix
++failures; this can discard pending jobs.
++
++    php artisan horizon:status
++    php artisan horizon:supervisors
++    php artisan horizon:pause
++    php artisan horizon:continue
++    php artisan horizon:terminate
++
++After change/deployment use horizon:terminate for graceful master exit and
++let the process manager restart with new code/config. Confirm no old process
++remains before starting another; avoid fast termination overlap. For production
++review deploy/supervisor/jobportal-horizon.conf.example, replace absolute paths,
++run as unprivileged user with writable storage, provision actual Redis and
++check jobs:horizon-check before enabling. stopwaitsecs=180 is deliberately
++longer than all current jobs. Install/reload Supervisor deliberately in Phase
++10 deployment, not here. Ensure its stdout logs are private and rotated.
++
++## 4. Tests and failure/recovery exercises
++
++    php artisan test --filter=HorizonAuthorizationTest
++    JOBPORTAL_REDIS_TEST=1 DB_CONNECTION=sqlite DB_DATABASE=:memory: DB_URL= php artisan test --filter=RecruitmentRedisQueueTest
++    php artisan test
++
++The opt-in suite uses actual Redis, isolated in-memory SQLite, distinct random
++queue/cache/lock/Horizon metadata prefixes, and horizon:work --once. It verifies
++pending/completed tracking, retry-safe delivery, failure/failed report visibility
++and dashboard retry, report generation, client reconnect, and recovery of an
++unacknowledged reservation (advancing only its isolated reserved score).
++It does not launch the Horizon master or simulate an OS crash; those require
++a separate local process check. Mail and storage are faked. Repeat the Phase 4
++MySQL entry gate on disposable MySQL, separately run a local Horizon master
++with a dedicated MySQL DB, and record actual results.
++
++### Manual failed report recovery
++
++On a disposable environment pause Horizon, submit a report via the existing
++authorized endpoint, check pending in /horizon, continue, check completed and
++download. Opt-in automated test forces the fifth attempt to fail, then uses
++the actual authorized Horizon retry route, ensuring completed report and one
++file. Do not retry the same failure with queue:retry *and* Horizon Retry.
++Horizon retry preserves original failure history and creates a new job UUID;
++the business run token and notification idempotency still prevent duplicate
++effects. Resolve original database failed-job entries separately if required;
++don't clear the entire failed-job table.
++
++### Actual worker process interruption (development only)
++
++Use a disposable local Redis/DB and prefix, with no production jobs or
++standalone worker. Test support class is available only with dev autoload.
++Start the Horizon master with explicit test opt-in:
++
++    JOBPORTAL_HORIZON_RECOVERY_TEST=1 php artisan horizon
++
++In another terminal enqueue an isolated probe using tinker:
++
++    $id = (string) Illuminate\Support\Str::uuid();
++    Tests\Support\HorizonRecoveryProbe::dispatch($id)->onQueue('default');
++    $id
++
++Immediately read the started marker from tinker with the printed UUID:
++
++    Illuminate\Support\Facades\Cache::store('redis')->get("horizon-probe:<UUID>:started");
++
++The marker contains the **local test worker's PID** and attempt=1. The probe
++sleeps 45 seconds on the first attempt only. Confirm the PID is the local
++horizon:work process using ps -p <PID> -o pid,ppid,args; never kill a master,
++an unrelated process, or any production worker. Only then, in disposable
++environment, kill that exact worker with kill -KILL <PID> to mimic sudden loss.
++Horizon should spawn a replacement; the reservation becomes eligible after
++retry_after=150 seconds. Check supervisor status, reserved ZCARD for default,
++and retry/complete in the dashboard. After recovery, tinker:
++
++    Illuminate\Support\Facades\Cache::store('redis')->get("horizon-probe:<UUID>:completed");
++
++Expect attempt >= 2. If first attempt already completed, do not kill anything;
++repeat with a new probe. Markers expire after 10 minutes. The probe uses no
++business/customer data and refuses non-local/non-test execution or missing opt-in.
++Stop the test master via horizon:terminate and verify actual exit. Remove the
++opt-in flag when starting ordinary Horizon.
++
++### Results
++
++Record actual Composer resolved version, platform extensions, test summaries,
++scheduler discovery, dashboard authorized/unauthorized checks, supervisor
++counts, pending/completed/failed history, retry, and process interruption/
++recovery. Current review workspace lacks PHP, Composer, MySQL, Redis and Docker.
++No package install, real worker, master, dashboard or tests were executed.
++Static patch only; no repository writes.
+diff --git a/routes/console.php b/routes/console.php
+index 3c9adf1..9c3a03f 100644
+--- a/routes/console.php
++++ b/routes/console.php
+@@ -2,7 +2,15 @@
+ 
+ use Illuminate\Foundation\Inspiring;
+ use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\Schedule;
+ 
+ Artisan::command('inspire', function () {
+     $this->comment(Inspiring::quote());
+ })->purpose('Display an inspiring quote');
++
++
++// Horizon metrics are the only scheduled task added in Phase 5 Task 4.
++if (config('queue.default') === 'redis') {
++    Schedule::command('horizon:snapshot')->everyFiveMinutes()
++        ->withoutOverlapping(4)->onOneServer();
++}
+diff --git a/tests/Feature/HorizonAuthorizationTest.php b/tests/Feature/HorizonAuthorizationTest.php
+new file mode 100644
+index 0000000..ea18afd
+--- /dev/null
++++ b/tests/Feature/HorizonAuthorizationTest.php
+@@ -0,0 +1,83 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Jobs\GenerateRecruitmentReport;
++use App\Jobs\SendApplicationConfirmation;
++use App\Models\Employer;
++use App\Models\User;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Support\Str;
++use Laravel\Horizon\Horizon;
++use Tests\TestCase;
++
++class HorizonAuthorizationTest extends TestCase
++{
++    use RefreshDatabase;
++
++    public function test_guest_and_recruiter_cannot_access_dashboard_api_or_retry(): void
++    {
++        $this->getJson(route('horizon.stats.index'))->assertUnauthorized();
++        $this->postJson(route('horizon.retry-jobs.show', (string) Str::uuid()))->assertUnauthorized();
++
++        $owner = User::factory()->create();
++        Employer::factory()->for($owner)->create();
++        $this->actingAs($owner)->get(route('horizon.index'))->assertForbidden();
++        $this->getJson(route('horizon.stats.index'))->assertForbidden();
++        $this->postJson(route('horizon.retry-jobs.show', (string) Str::uuid()))->assertForbidden();
++    }
++
++    public function test_verified_platform_admin_has_access_and_revocation_is_immediate(): void
++    {
++        $admin = User::factory()->create();
++        $admin->forceFill(['is_platform_admin' => true])->save();
++        $this->actingAs($admin)->get(route('horizon.index'))->assertOk();
++        $this->assertTrue(Gate::forUser($admin)->allows('viewHorizon'));
++
++        // Do not trust a previously loaded admin model.
++        User::whereKey($admin->id)->update(['is_platform_admin' => false]);
++        $this->assertFalse(Gate::forUser($admin)->allows('viewHorizon'));
++        $this->getJson(route('horizon.stats.index'))->assertForbidden();
++        $this->postJson(route('horizon.retry-jobs.show', (string) Str::uuid()))->assertForbidden();
++    }
++
++    public function test_unverified_platform_admin_and_local_guest_are_denied(): void
++    {
++        $admin = User::factory()->unverified()->create();
++        $admin->forceFill(['is_platform_admin' => true])->save();
++        $this->actingAs($admin)->getJson(route('horizon.stats.index'))->assertForbidden();
++
++        $original = $this->app->environment();
++        try {
++            $this->app->instance('env', 'local');
++            $guest = Request::create('/horizon');
++            $guest->setUserResolver(fn () => null);
++            $this->assertFalse(Horizon::check($guest));
++            $guest->setUserResolver(fn () => $admin);
++            $this->assertFalse(Horizon::check($guest));
++        } finally {
++            $this->app->instance('env', $original);
++        }
++    }
++
++    public function test_supervisor_plan_timeouts_and_tags(): void
++    {
++        foreach (['local', 'staging', 'production'] as $env) {
++            $queues = [];
++            foreach (config("horizon.environments.{$env}") as $name => $override) {
++                $plan = array_replace(config("horizon.defaults.{$name}"), $override);
++                $this->assertSame('redis', $plan['connection']);
++                $this->assertGreaterThan(60, $plan['timeout']);
++                $this->assertLessThan(config('queue.connections.redis.retry_after'), $plan['timeout']);
++                $queues = array_merge($queues, $plan['queue']);
++            }
++            $this->assertEqualsCanonicalizing(['notifications', 'default', 'reports'], $queues);
++        }
++        $this->assertSame(['recruitment', 'notifications', 'application-confirmation'],
++            (new SendApplicationConfirmation(123, 456, 789, 321))->tags());
++        $this->assertSame(['recruitment', 'reports', 'generate-report'],
++            (new GenerateRecruitmentReport(987))->tags());
++    }
++}
+diff --git a/tests/Feature/RecruitmentRedisQueueTest.php b/tests/Feature/RecruitmentRedisQueueTest.php
+index 26d8c7a..0ce993a 100644
+--- a/tests/Feature/RecruitmentRedisQueueTest.php
++++ b/tests/Feature/RecruitmentRedisQueueTest.php
+@@ -9,6 +9,7 @@ use App\Models\Employer;
+ use App\Models\Job;
+ use App\Models\RecruitmentReport;
+ use App\Models\User;
++use App\Services\CompanyRecruitmentQueries;
+ use Illuminate\Http\UploadedFile;
+ use Illuminate\Support\Facades\Artisan;
+ use Illuminate\Support\Facades\Cache;
+@@ -17,6 +18,9 @@ use Illuminate\Support\Facades\Queue;
+ use Illuminate\Support\Facades\Redis;
+ use Illuminate\Support\Facades\Storage;
+ use Illuminate\Support\Str;
++use Laravel\Horizon\Contracts\JobRepository;
++use Laravel\Horizon\Horizon;
++use RuntimeException;
+ use Tests\TestCase;
+ 
+ class RecruitmentRedisQueueTest extends TestCase
+@@ -61,6 +65,11 @@ class RecruitmentRedisQueueTest extends TestCase
+             'cache.stores.redis.lock_connection' => 'queue_locks',
+             'recruitment.confirmation_mailer' => 'array',
+         ]);
++        // Installing Horizon replaces the Redis queue connector. Isolate its
++        // metadata as well as the original queue/cache/lock namespaces.
++        $this->assertSame('127.0.0.1', config('database.redis.horizon_meta.host'));
++        config(['horizon.prefix' => $this->prefix.'horizon:']);
++        Horizon::use('horizon_meta');
+         // Reset managers before constructing new connections/stores so the
+         // effective prefix and selected DB are from this test's configuration.
+         Redis::clearResolvedInstance('redis');
+@@ -75,6 +84,12 @@ class RecruitmentRedisQueueTest extends TestCase
+         foreach (['queue', 'cache', 'queue_locks'] as $name) {
+             $this->assertSame($this->prefix.$name.':', Redis::connection($name)->client()->getOption(\Redis::OPT_PREFIX));
+         }
++        $metadata = Redis::connection('horizon')->client();
++        $this->assertSame($this->prefix.'horizon:', $metadata->getOption(\Redis::OPT_PREFIX));
++        $this->assertSame(Redis::connection('queue')->client()->info('server')['run_id'], $metadata->info('server')['run_id']);
++        $this->assertNotContains($metadata->getDBNum(), [
++            Redis::connection('queue')->client()->getDBNum(), Redis::connection('queue_locks')->client()->getDBNum(),
++        ]);
+         $this->assertSame(0, Artisan::call('jobs:redis-check'), Artisan::output());
+         $this->redisReady = true;
+         $this->assertSame(0, Artisan::call('migrate', ['--force' => true]));
+@@ -90,6 +105,30 @@ class RecruitmentRedisQueueTest extends TestCase
+                 foreach (['notifications', 'reports'] as $queue) {
+                     Queue::connection('redis')->clear($queue);
+                 }
++                // Horizon maintains additional monitoring keys, including
++                // non-expiring sorted sets. Clean ONLY this test's namespace.
++                $metadata = Redis::connection('horizon')->client();
++                $prefix = $this->prefix.'horizon:';
++                if ($metadata->getOption(\Redis::OPT_PREFIX) === $prefix) {
++                    $metadata->setOption(\Redis::OPT_PREFIX, '');
++                    try {
++                        $cursor = null;
++                        $keys = [];
++                        do {
++                            $batch = $metadata->scan($cursor, $prefix.'*', 100);
++                            foreach ($batch ?: [] as $key) {
++                                if (str_starts_with($key, $prefix)) {
++                                    $keys[] = $key;
++                                }
++                            }
++                        } while ($cursor !== 0 && $cursor !== null);
++                        foreach (array_chunk($keys, 100) as $batch) {
++                            $metadata->del($batch);
++                        }
++                    } finally {
++                        $metadata->setOption(\Redis::OPT_PREFIX, $prefix);
++                    }
++                }
+             }
+         } finally {
+             parent::tearDown();
+@@ -98,7 +137,7 @@ class RecruitmentRedisQueueTest extends TestCase
+ 
+     private function work(string $queue): void
+     {
+-        $this->assertSame(0, Artisan::call('queue:work', [
++        $this->assertSame(0, Artisan::call('horizon:work', [
+             'connection' => 'redis', '--queue' => $queue, '--once' => true,
+             '--sleep' => 0, '--timeout' => 75, '--tries' => 5,
+         ]));
+@@ -115,8 +154,11 @@ class RecruitmentRedisQueueTest extends TestCase
+         $this->assertDatabaseCount('notifications', 0);
+         $this->assertSame(1, Queue::connection('redis')->size('notifications'));
+         Mail::assertNothingSent();
++        $repository = app(JobRepository::class);
++        $this->assertCount(1, $repository->getPending());
+ 
+         $this->work('notifications');
++        $this->assertCount(1, $repository->getCompleted());
+         $this->assertSame(0, Queue::connection('redis')->size('notifications'));
+         $this->assertDatabaseCount('failed_jobs', 0);
+         $this->assertDatabaseCount('notifications', 2);
+@@ -183,6 +225,70 @@ class RecruitmentRedisQueueTest extends TestCase
+         Mail::assertSentCount(1);
+     }
+ 
++    public function test_horizon_failed_report_is_visible_and_dashboard_retry_completes_it(): void
++    {
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $id = $this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
++            ->assertAccepted()->json('id');
++        $repository = app(JobRepository::class);
++        $pending = $repository->getPending()->sole();
++        $jobId = $pending->id;
++
++        // Consume four real reservations without running business logic,
++        // then force the final allowed attempt to fail (no backoff sleeps).
++        for ($attempt = 1; $attempt <= 4; $attempt++) {
++            $reserved = Queue::connection('redis')->pop('reports');
++            $this->assertNotNull($reserved);
++            $this->assertSame($attempt, $reserved->attempts());
++            $reserved->release(0);
++        }
++        $queries = $this->mock(CompanyRecruitmentQueries::class);
++        $queries->shouldReceive('companyCounts')->once()->andThrow(new RuntimeException('controlled failure'));
++        $this->work('reports');
++        $this->assertSame('failed', RecruitmentReport::findOrFail($id)->status);
++        $this->assertNotNull($repository->findFailed($jobId));
++        $this->assertDatabaseCount('failed_jobs', 1);
++        $this->app->forgetInstance(CompanyRecruitmentQueries::class);
++
++        $admin = User::factory()->create();
++        $admin->forceFill(['is_platform_admin' => true])->save();
++        $this->actingAs($admin)->postJson(route('horizon.retry-jobs.show', $jobId))->assertSuccessful();
++        $this->assertSame(1, Queue::connection('redis')->size('reports'));
++        $this->work('reports');
++        $report = RecruitmentReport::findOrFail($id);
++        $this->assertSame('completed', $report->status);
++        Storage::disk('private')->assertExists($report->path);
++        $this->assertSame(0, Queue::connection('redis')->size('reports'));
++        $this->assertCount(1, $repository->getCompleted());
++        // Horizon retains the original failed attempt as operational history.
++    }
++
++    public function test_horizon_worker_recovers_expired_unacknowledged_reservation(): void
++    {
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $id = $this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
++            ->assertAccepted()->json('id');
++
++        // Model worker loss after reservation without acknowledging the job.
++        $abandoned = Queue::connection('redis')->pop('reports');
++        $this->assertNotNull($abandoned);
++        $redis = Redis::connection('queue');
++        $key = 'queues:reports:reserved';
++        $members = $redis->zrange($key, 0, -1);
++        $this->assertCount(1, $members);
++        // Advance only an isolated test reservation to avoid a 150-second wait.
++        $redis->zadd($key, now()->timestamp - 1, $members[0]);
++        $this->work('reports');
++
++        $report = RecruitmentReport::findOrFail($id);
++        $this->assertSame('completed', $report->status);
++        Storage::disk('private')->assertExists($report->path);
++        $this->assertCount(1, Storage::disk('private')->allFiles('reports/recruitment'));
++        $this->assertSame(0, Queue::connection('redis')->size('reports'));
++    }
++
+     public function test_small_report_queue_workload_records_measured_throughput(): void
+     {
+         $owner = User::factory()->create();
+@@ -207,6 +313,6 @@ class RecruitmentRedisQueueTest extends TestCase
+         $this->assertSame(10, RecruitmentReport::query()->whereIn('id', $ids)->where('status', 'completed')->count());
+         $this->assertSame(0, Queue::connection('redis')->size('reports'));
+         $this->assertDatabaseCount('failed_jobs', 0);
+-        fwrite(STDOUT, sprintf("\nRedis report worker: 10 reports in %.3fs (%.2f reports/s)\n", $seconds, 10 / $seconds));
++        fwrite(STDOUT, sprintf("\nHorizon report worker: 10 reports in %.3fs (%.2f reports/s)\n", $seconds, 10 / $seconds));
+     }
+ }
+diff --git a/tests/Support/HorizonRecoveryProbe.php b/tests/Support/HorizonRecoveryProbe.php
+new file mode 100644
+index 0000000..dfa5014
+--- /dev/null
++++ b/tests/Support/HorizonRecoveryProbe.php
+@@ -0,0 +1,43 @@
++<?php
++
++namespace Tests\Support;
++
++use Illuminate\Contracts\Queue\ShouldQueue;
++use Illuminate\Foundation\Queue\Queueable;
++use Illuminate\Support\Facades\Cache;
++use RuntimeException;
++
++class HorizonRecoveryProbe implements ShouldQueue
++{
++    use Queueable;
++
++    public int $tries = 5;
++    public int $timeout = 60;
++
++    public function __construct(public readonly string $probeId) {}
++
++    public function tags(): array
++    {
++        return ['development-recovery-probe'];
++    }
++
++    public function handle(): void
++    {
++        // Development-only job. Never deploy test classes with --no-dev.
++        if (!app()->environment(['local', 'testing'])
++            || getenv('JOBPORTAL_HORIZON_RECOVERY_TEST') !== '1'
++            || config('queue.default') !== 'redis'
++            || !\Illuminate\Support\Str::isUuid($this->probeId)) {
++            throw new RuntimeException('Recovery probe is not enabled.');
++        }
++
++        $cache = Cache::store('redis');
++        $key = "horizon-probe:{$this->probeId}";
++        $cache->put($key.':started', ['pid' => getmypid(), 'attempt' => $this->attempts()], 600);
++        if ($this->attempts() === 1) {
++            // Window for manually stopping this exact local worker process.
++            sleep(45);
++        }
++        $cache->put($key.':completed', ['attempt' => $this->attempts()], 600);
++    }
++}

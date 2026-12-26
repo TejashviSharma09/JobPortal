@@ -207,6 +207,20 @@ return [
             'options' => ['persistent' => false],
         ],
 
+        // Horizon copies this into its reserved "horizon" connection and
+        // supplies its own options.prefix. Do NOT set a top-level prefix here:
+        // PhpRedis would otherwise override Horizon's generated prefix.
+        'horizon_meta' => [
+            'host' => env('REDIS_QUEUE_HOST', '127.0.0.1'),
+            'username' => env('REDIS_QUEUE_USERNAME'),
+            'password' => env('REDIS_QUEUE_PASSWORD'),
+            'port' => (int) env('REDIS_QUEUE_PORT', 6379),
+            'database' => (int) env('REDIS_HORIZON_DB', 3),
+            'timeout' => (float) env('REDIS_CONNECT_TIMEOUT', 2),
+            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
+            'options' => ['persistent' => false],
+        ],
+
     ],
 
 ];
