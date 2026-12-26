@@ -1,0 +1,822 @@
+diff --git a/.env.example b/.env.example
+index 452c60a..fa90391 100644
+--- a/.env.example
++++ b/.env.example
+@@ -42,6 +42,8 @@ FILESYSTEM_DISK=local
+ QUEUE_CONNECTION=database
+ DB_QUEUE_RETRY_AFTER=150
+ REDIS_QUEUE_RETRY_AFTER=150
++REDIS_QUEUE_CONNECTION=queue
++REDIS_QUEUE_BLOCK_FOR=2
+ RECRUITMENT_CONFIRMATION_MAILER=array
+ 
+ CACHE_STORE=database
+@@ -53,6 +55,26 @@ REDIS_CLIENT=phpredis
+ REDIS_HOST=127.0.0.1
+ REDIS_PASSWORD=null
+ REDIS_PORT=6379
++# Dedicated local Redis services (compose.redis.yml). Change QUEUE_CONNECTION only after drain.
++REDIS_QUEUE_HOST=127.0.0.1
++REDIS_QUEUE_PORT=6379
++REDIS_QUEUE_DB=0
++REDIS_QUEUE_PREFIX=jobportal:queue:
++REDIS_LOCK_DB=2
++REDIS_LOCK_PREFIX=jobportal:locks:
++REDIS_CACHE_HOST=127.0.0.1
++REDIS_CACHE_PORT=6380
++REDIS_CACHE_DB=0
++REDIS_CACHE_PREFIX=jobportal:cache:
++REDIS_CACHE_CONNECTION=cache
++REDIS_CACHE_LOCK_CONNECTION=queue_locks
++REDIS_CONNECT_TIMEOUT=2
++REDIS_READ_TIMEOUT=10
++# Set credentials only in .env for authenticated services.
++# REDIS_QUEUE_USERNAME=
++# REDIS_QUEUE_PASSWORD=
++# REDIS_CACHE_USERNAME=
++# REDIS_CACHE_PASSWORD=
+ 
+ MAIL_MAILER=log
+ MAIL_SCHEME=null
+diff --git a/app/Console/Commands/DatabaseQueueStatus.php b/app/Console/Commands/DatabaseQueueStatus.php
+new file mode 100644
+index 0000000..653f40e
+--- /dev/null
++++ b/app/Console/Commands/DatabaseQueueStatus.php
+@@ -0,0 +1,49 @@
++<?php
++
++namespace App\Console\Commands;
++
++use Illuminate\Console\Command;
++use Illuminate\Support\Facades\DB;
++use Throwable;
++
++class DatabaseQueueStatus extends Command
++{
++    protected $signature = 'jobs:database-queue-status {--require-empty : Fail if pending or failed database jobs remain}';
++
++    protected $description = 'Inspect the legacy database queue before changing queue backends (read only)';
++
++    public function handle(): int
++    {
++        try {
++            $connection = DB::connection(config('queue.connections.database.connection'));
++            $table = config('queue.connections.database.table');
++            $rows = $connection->table($table)->select('queue')
++                ->selectRaw('COUNT(*) AS total')
++                ->selectRaw('SUM(CASE WHEN reserved_at IS NOT NULL THEN 1 ELSE 0 END) AS reserved')
++                ->selectRaw('SUM(CASE WHEN reserved_at IS NULL AND available_at > ? THEN 1 ELSE 0 END) AS delayed', [now()->timestamp])
++                ->selectRaw('SUM(CASE WHEN reserved_at IS NULL AND available_at <= ? THEN 1 ELSE 0 END) AS ready', [now()->timestamp])
++                ->groupBy('queue')->orderBy('queue')->get();
++            if (config('queue.failed.driver') !== 'database-uuids' && config('queue.failed.driver') !== 'database') {
++                $this->error('Unable to verify failed jobs: expected a database failed-job driver.');
++                return self::FAILURE;
++            }
++            $failed = DB::connection(config('queue.failed.database'))
++                ->table(config('queue.failed.table'))->where('connection', 'database')->count();
++
++            $this->table(['Queue', 'Ready', 'Delayed', 'Reserved', 'Total'], $rows->map(fn ($row) => [
++                $row->queue, $row->ready, $row->delayed, $row->reserved, $row->total,
++            ])->all());
++            $pending = (int) $rows->sum('total');
++            $this->line("Pending database jobs: {$pending}; failed database jobs: {$failed}");
++            if ($this->option('require-empty') && ($pending !== 0 || $failed !== 0)) {
++                $this->error('Cutover blocked. Resolve delayed, reserved, ready and failed database jobs.');
++                return self::FAILURE;
++            }
++            $this->info('Inspection complete. Stop producers before relying on this snapshot.');
++            return self::SUCCESS;
++        } catch (Throwable) {
++            $this->error('Could not inspect the configured database queue or failed-job table.');
++            return self::FAILURE;
++        }
++    }
++}
+diff --git a/app/Console/Commands/VerifyRedis.php b/app/Console/Commands/VerifyRedis.php
+new file mode 100644
+index 0000000..dfb8850
+--- /dev/null
++++ b/app/Console/Commands/VerifyRedis.php
+@@ -0,0 +1,112 @@
++<?php
++
++namespace App\Console\Commands;
++
++use Illuminate\Console\Command;
++use Illuminate\Support\Facades\Cache;
++use Illuminate\Support\Facades\Redis;
++use Illuminate\Support\Str;
++use Throwable;
++
++class VerifyRedis extends Command
++{
++    protected $signature = 'jobs:redis-check';
++
++    protected $description = 'Verify local Redis connectivity, instance separation, queue safety and cache locks';
++
++    public function handle(): int
++    {
++        if (config('database.redis.client') !== 'phpredis' || !extension_loaded('redis')) {
++            $this->error('Install/enable the PhpRedis extension for the PHP CLI (and PHP-FPM).');
++            return self::FAILURE;
++        }
++        if (config('queue.connections.redis.connection') !== 'queue'
++            || config('cache.stores.redis.connection') !== 'cache'
++            || config('cache.stores.redis.lock_connection') !== 'queue_locks') {
++            $this->error('Unexpected queue/cache/lock connection mapping.');
++            return self::FAILURE;
++        }
++        $block = (int) config('queue.connections.redis.block_for');
++        $retry = (int) config('queue.connections.redis.retry_after');
++        if ($block < 1 || $block >= (float) config('database.redis.queue.read_timeout') || $retry <= 120) {
++            $this->error('Unsafe blocking/read timeout or retry_after (must exceed 120s).');
++            return self::FAILURE;
++        }
++
++        $key = 'verify:'.Str::uuid();
++        $cache = null;
++        $lock = null;
++        try {
++            $queue = Redis::connection('queue')->client();
++            $values = Redis::connection('cache')->client();
++            $locks = Redis::connection('queue_locks')->client();
++            foreach ([$queue, $values, $locks] as $client) {
++                if (!$client->ping()) {
++                    throw new \RuntimeException('Ping failed.');
++                }
++            }
++
++            // INFO/CONFIG require appropriate ACL access. If unavailable this
++            // diagnostic deliberately cannot certify the isolation/eviction policy.
++            $queueInfo = $queue->info('server');
++            $cacheInfo = $values->info('server');
++            $lockInfo = $locks->info('server');
++            $runId = $queueInfo['run_id'] ?? null;
++            $cacheId = $cacheInfo['run_id'] ?? null;
++            if (!$runId || !$cacheId || $runId === $cacheId || $runId !== ($lockInfo['run_id'] ?? null)
++                || $queue->getDBNum() === $locks->getDBNum()) {
++                $this->error('Queue and cache must use separate instances; locks use a separate queue-server DB.');
++                return self::FAILURE;
++            }
++            $prefixes = array_map(fn ($client) => $client->getOption(\Redis::OPT_PREFIX), [$queue, $values, $locks]);
++            if (count(array_filter($prefixes, fn ($prefix) => is_string($prefix) && $prefix !== '')) !== 3
++                || count(array_unique($prefixes)) !== 3) {
++                $this->error('Queue, cache and lock Redis prefixes must be different and non-empty.');
++                return self::FAILURE;
++            }
++            $queuePolicy = $queue->config('GET', 'maxmemory-policy')['maxmemory-policy'] ?? null;
++            $cachePolicy = $values->config('GET', 'maxmemory-policy')['maxmemory-policy'] ?? null;
++            if ($queuePolicy !== 'noeviction') {
++                $this->error('Queue/lock Redis must use noeviction.');
++                return self::FAILURE;
++            }
++            $aof = $queue->config('GET', 'appendonly')['appendonly'] ?? null;
++            if ($aof !== 'yes') {
++                $this->error('Local queue Redis AOF persistence must be enabled.');
++                return self::FAILURE;
++            }
++
++            $cache = Cache::store('redis');
++            $cache->put($key, 'ok', 30);
++            $ttl = $values->ttl((string) config('cache.prefix').$key);
++            if ($cache->get($key) !== 'ok' || $ttl < 1 || $ttl > 30) {
++                throw new \RuntimeException('Cache round trip failed.');
++            }
++            $lock = $cache->lock($key.':lock', 10);
++            if (!$lock->get() || !$locks->exists((string) config('cache.prefix').$key.':lock')
++                || $cache->lock($key.':lock', 10)->get()) {
++                throw new \RuntimeException('Lock exclusion failed.');
++            }
++
++            $this->table(['Connection', 'Server version', 'DB', 'Eviction'], [
++                ['queue', $queueInfo['redis_version'] ?? '?', $queue->getDBNum(), $queuePolicy],
++                ['cache', $cacheInfo['redis_version'] ?? '?', $values->getDBNum(), $cachePolicy],
++                ['queue_locks', $lockInfo['redis_version'] ?? '?', $locks->getDBNum(), $queuePolicy],
++            ]);
++            $this->line('Effective queue: '.config('queue.default').'; cache: '.config('cache.default'));
++            $this->info('PASS: separate Redis instances, persistent non-evicting queue, TTL cache read/write and lock exclusion.');
++            return self::SUCCESS;
++        } catch (Throwable) {
++            $this->error('Redis verification failed. Check services, PHP extension, credentials, ACL and timeouts.');
++            return self::FAILURE;
++        } finally {
++            // Only remove our own key and release our own lock. TTL is a fallback.
++            try {
++                $lock?->release();
++                $cache?->forget($key);
++            } catch (Throwable) {
++                $this->warn('Probe cleanup deferred to TTL.');
++            }
++        }
++    }
++}
+diff --git a/compose.redis.yml b/compose.redis.yml
+new file mode 100644
+index 0000000..c53ac46
+--- /dev/null
++++ b/compose.redis.yml
+@@ -0,0 +1,28 @@
++# Local development only. Bind to loopback; do not expose anonymous Redis publicly.
++services:
++  redis-queue:
++    image: redis:7.4-alpine
++    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
++    ports:
++      - "127.0.0.1:6379:6379"
++    volumes:
++      - redis-queue-data:/data
++    healthcheck:
++      test: ["CMD", "redis-cli", "ping"]
++      interval: 5s
++      timeout: 3s
++      retries: 10
++    restart: unless-stopped
++  redis-cache:
++    image: redis:7.4-alpine
++    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
++    ports:
++      - "127.0.0.1:6380:6379"
++    healthcheck:
++      test: ["CMD", "redis-cli", "ping"]
++      interval: 5s
++      timeout: 3s
++      retries: 10
++    restart: unless-stopped
++volumes:
++  redis-queue-data:
+diff --git a/config/cache.php b/config/cache.php
+index b32aead..e644de7 100644
+--- a/config/cache.php
++++ b/config/cache.php
+@@ -75,7 +75,7 @@ return [
+         'redis' => [
+             'driver' => 'redis',
+             'connection' => env('REDIS_CACHE_CONNECTION', 'cache'),
+-            'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', 'default'),
++            'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', 'queue_locks'),
+         ],
+ 
+         'dynamodb' => [
+diff --git a/config/database.php b/config/database.php
+index 64709ce..7f319bc 100644
+--- a/config/database.php
++++ b/config/database.php
+@@ -166,17 +166,45 @@ return [
+             'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
+         ],
+ 
++        // Dedicated standalone non-evicting queue service. No fallback to
++        // REDIS_URL: that could silently route queue and cache to one instance.
++        'queue' => [
++            'host' => env('REDIS_QUEUE_HOST', '127.0.0.1'),
++            'username' => env('REDIS_QUEUE_USERNAME'),
++            'password' => env('REDIS_QUEUE_PASSWORD'),
++            'port' => (int) env('REDIS_QUEUE_PORT', 6379),
++            'database' => (int) env('REDIS_QUEUE_DB', 0),
++            'prefix' => env('REDIS_QUEUE_PREFIX', 'jobportal:queue:'),
++            'timeout' => (float) env('REDIS_CONNECT_TIMEOUT', 2),
++            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
++            'options' => ['persistent' => false],
++        ],
++
++        // Disposable cache values on a physically separate instance.
+         'cache' => [
+-            'url' => env('REDIS_URL'),
+-            'host' => env('REDIS_HOST', '127.0.0.1'),
+-            'username' => env('REDIS_USERNAME'),
+-            'password' => env('REDIS_PASSWORD'),
+-            'port' => env('REDIS_PORT', '6379'),
+-            'database' => env('REDIS_CACHE_DB', '1'),
+-            'max_retries' => env('REDIS_MAX_RETRIES', 3),
+-            'backoff_algorithm' => env('REDIS_BACKOFF_ALGORITHM', 'decorrelated_jitter'),
+-            'backoff_base' => env('REDIS_BACKOFF_BASE', 100),
+-            'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
++            'host' => env('REDIS_CACHE_HOST', '127.0.0.1'),
++            'username' => env('REDIS_CACHE_USERNAME'),
++            'password' => env('REDIS_CACHE_PASSWORD'),
++            'port' => (int) env('REDIS_CACHE_PORT', 6380),
++            'database' => (int) env('REDIS_CACHE_DB', 0),
++            'prefix' => env('REDIS_CACHE_PREFIX', 'jobportal:cache:'),
++            'timeout' => (float) env('REDIS_CONNECT_TIMEOUT', 2),
++            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
++            'options' => ['persistent' => false],
++        ],
++
++        // Cache::lock and queue WithoutOverlapping must not use an evicting
++        // cache server. Separate logical DB on the non-evicting queue instance.
++        'queue_locks' => [
++            'host' => env('REDIS_QUEUE_HOST', '127.0.0.1'),
++            'username' => env('REDIS_QUEUE_USERNAME'),
++            'password' => env('REDIS_QUEUE_PASSWORD'),
++            'port' => (int) env('REDIS_QUEUE_PORT', 6379),
++            'database' => (int) env('REDIS_LOCK_DB', 2),
++            'prefix' => env('REDIS_LOCK_PREFIX', 'jobportal:locks:'),
++            'timeout' => (float) env('REDIS_CONNECT_TIMEOUT', 2),
++            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
++            'options' => ['persistent' => false],
+         ],
+ 
+     ],
+diff --git a/config/queue.php b/config/queue.php
+index fce5e87..e772241 100644
+--- a/config/queue.php
++++ b/config/queue.php
+@@ -66,10 +66,10 @@ return [
+ 
+         'redis' => [
+             'driver' => 'redis',
+-            'connection' => env('REDIS_QUEUE_CONNECTION', 'default'),
++            'connection' => env('REDIS_QUEUE_CONNECTION', 'queue'),
+             'queue' => env('REDIS_QUEUE', 'default'),
+             'retry_after' => (int) env('REDIS_QUEUE_RETRY_AFTER', 150),
+-            'block_for' => null,
++            'block_for' => (int) env('REDIS_QUEUE_BLOCK_FOR', 2),
+             'after_commit' => true,
+         ],
+ 
+diff --git a/docs/phase-5/phase-5-task-3.md b/docs/phase-5/phase-5-task-3.md
+new file mode 100644
+index 0000000..7e078f5
+--- /dev/null
++++ b/docs/phase-5/phase-5-task-3.md
+@@ -0,0 +1,211 @@
++# Phase 5 Task 3 — Redis
++
++Base main: ff95eb05b333bba0e94759d937325270df0c14a1 (Task 2 committed).
++Database notification/report jobs, queue retries, job middleware, delivery
++constraints and report access controls are retained. No changes to business
++Actions, notifications, report generation or delivery guarantees.
++
++## Local topology
++
++| Purpose | Laravel Redis connection | Local TCP | DB | Prefix | Policy |
++| --- | --- | --- | --- | --- | --- |
++| Queue | queue | 127.0.0.1:6379 | 0 | jobportal:queue: | noeviction, AOF everysec |
++| Cache data | cache | 127.0.0.1:6380 | 0 | jobportal:cache: | allkeys-lru, disposable |
++| Locks | queue_locks | 127.0.0.1:6379 | 2 | jobportal:locks: | noeviction |
++
++The queue/cache instances are physically separate Redis processes; logical
++databases and prefixes alone do not isolate memory or eviction. The cache
++store's lock connection is deliberately on the non-evicting queue server for
++Task 2 WithoutOverlapping when CACHE_STORE=redis. With CACHE_STORE=database,
++its locks remain in MySQL/the application database. Do not change the cache
++lock store while old and new workers are concurrently processing the same
++jobs. SQL constraints and report run tokens remain the integrity guarantees.
++
++Standalone Redis, not Redis Cluster. The legacy Redis 'default' connection
++remains for compatibility; the Redis queue uses the explicit 'queue' connection.
++Use unique prefixes per environment; do not repurpose existing Redis URL
++credentials for these two new services. For Horizon in Task 4 select the
++non-evicting connection for Horizon metadata as well.
++
++## 1. Start local services
++
++Host PHP (8.2+) requires the PhpRedis extension. On Ubuntu install the extension
++matched to the actual PHP version, e.g. for Ubuntu 24.04 PHP 8.3:
++
++    sudo apt install php8.3-redis
++    php --ri redis
++    php -m | grep -E 'redis|pcntl'
++
++Restart PHP-FPM or Apache if applicable; verify the web and CLI PHP versions and
++extensions separately. No Predis/Composer package is required for PhpRedis.
++Use the supplied local-only Compose file with Docker/Compose installed:
++
++    docker compose -f compose.redis.yml up -d --wait
++    docker compose -f compose.redis.yml ps
++    docker compose -f compose.redis.yml exec redis-queue redis-cli ping
++    docker compose -f compose.redis.yml exec redis-cache redis-cli ping
++
++If port 6379/6380 is already occupied, choose different **loopback** port mappings
++in compose.redis.yml locally and match .env. Do not reuse an existing production
++Redis. The local services are intentionally unauthenticated and bind to loopback
++only. Never deploy this Compose file as production infrastructure. Production
++requires restricted networking, ACL/auth, TLS as appropriate, monitoring,
++capacity headroom, durable volume/backups, and recovery planning. Keep credentials
++only in .env/secrets; the committed example has no credential values.
++
++Queue AOF everysec reduces loss on restart but can lose recent writes on a
++crash. noeviction causes write rejection at the memory limit; it does not
++guarantee delivery. Cache values may be evicted without affecting queue memory.
++Keep lock expiry and timeouts bounded; monitor both instances independently.
++Do not run docker compose down -v or FLUSHDB/FLUSHALL on a queue instance.
++
++## 2. Configure before switching
++
++Keep QUEUE_CONNECTION=database and CACHE_STORE=database during preflight. Add
++the new Redis settings from .env.example manually (don't overwrite .env).
++QUEUE_CONNECTION remains database in the committed example to prevent an
++accidental cutover. REDIS_QUEUE_CONNECTION=queue; REDIS_QUEUE_BLOCK_FOR=2;
++REDIS_QUEUE_RETRY_AFTER=150; REDIS_READ_TIMEOUT=10. Existing job timeout 60,
++lock lease 120, worker timeout 75 all stay unchanged.
++
++    php artisan config:clear
++    php artisan jobs:redis-check
++
++The checker uses live PhpRedis PING/INFO/CONFIG GET, verifies queue and cache
++server run IDs differ, lock DB/prefix separation, queue noeviction + AOF,
++cache TTL round-trip and real lock contention/placement. Uses only random
++short-lived keys it owns and returns nonzero on failure. INFO/CONFIG GET
++require suitable permissions; this local diagnostic fails closed if the server
++doesn't permit verification. Output contains no hostnames, passwords or payloads.
++The command reports the *effective* queue/cache config, not merely .env values.
++
++## 3. Safe database-to-Redis cutover (local maintenance window)
++
++1. Verify previous database worker tests first, then stop new job producers
++   (web writes, scheduler, other CLI writers, service/API producers). For web
++   use php artisan down in the disposable development environment. Stop any
++   automatic producer/worker restarts as appropriate. Back up the DB.
++2. Keep old QUEUE_CONNECTION=database, old cache store and same prefix; inspect
++   all queue names and failed database jobs using the read-only command below.
++
++       php artisan jobs:database-queue-status
++       php artisan queue:failed
++
++3. Run old workers against listed queues (include any unexpected custom names
++   after verifying them), even during maintenance.
++
++       php artisan queue:work database --queue=notifications,default,reports --tries=5 --timeout=75 --force --stop-when-empty
++
++   Delayed/released jobs may not yet be available and reserved jobs may have
++   crashed. Wait for their availability/retry_after and continue draining.
++   Investigate failed jobs, retry only approved UUIDs with queue:retry; the failed
++   job's original connection is used. Do not clear pending jobs or move opaque
++   serialized payloads. Resolve permanent failures deliberately according to
++   business outcome; never silently forget them.
++4. Stop old workers gracefully (queue:restart with the OLD cache configuration
++   or stop supervised processes explicitly); confirm no database workers or
++   producers remain. Run the final check:
++
++       php artisan jobs:database-queue-status --require-empty
++
++   Any ready, delayed, reserved or failed database job blocks cutover. The
++   snapshot is valid only with producers stopped.
++5. Change local .env QUEUE_CONNECTION=redis. Independently decide CACHE_STORE:
++   keep database initially to isolate the queue experiment; optionally set
++   CACHE_STORE=redis when old workers are stopped. Rebuild/clear config.
++   Check effective runtime and start a Redis worker:
++
++       php artisan config:clear
++       php artisan jobs:redis-check
++       php artisan queue:work redis --queue=notifications,default,reports --tries=5 --timeout=75
++
++   Don't simultaneously start composer dev's worker unless intentional. Bring
++   the app up (php artisan up) and restart producers after verification. Submit
++   a test report and application, verify pending then completed and inspect DB
++   notifications and test email. Keep failed_jobs and job_batches in MySQL.
++6. Roll back only after stopping producers and gracefully draining Redis ready,
++   delayed/reserved/failed work in the same way. Use queue:failed and counts
++   below; resolve failures on their original Redis connection. Never switch back
++   and strand pending Redis jobs. Keep the durable volume until verified.
++
++Inspect queue sizes without payload content (use the actual configured prefix,
++DB and ports; these are Compose defaults):
++
++    docker compose -f compose.redis.yml exec redis-queue redis-cli -n 0 LLEN jobportal:queue:queues:notifications
++    docker compose -f compose.redis.yml exec redis-queue redis-cli -n 0 ZCARD jobportal:queue:queues:notifications:delayed
++    docker compose -f compose.redis.yml exec redis-queue redis-cli -n 0 ZCARD jobportal:queue:queues:notifications:reserved
++
++Repeat for default/reports and any other queue names. Cache restart signal is
++a cache entry and could be evicted; confirm workers actually stop, don't rely
++on a cached signal alone.
++
++## 4. Redis concepts (local cache server only)
++
++Use unique demo keys, TTLs and cleanup. Do not run these on queue DB or real keys.
++
++    docker compose -f compose.redis.yml exec redis-cache redis-cli
++
++    SET jp:lab:string hello EX 60
++    GET jp:lab:string
++    TTL jp:lab:string
++    HSET jp:lab:hash framework Laravel version 12
++    EXPIRE jp:lab:hash 60
++    HGETALL jp:lab:hash
++    LPUSH jp:lab:list first second
++    EXPIRE jp:lab:list 60
++    LRANGE jp:lab:list 0 -1
++    SADD jp:lab:set php redis php
++    EXPIRE jp:lab:set 60
++    SMEMBERS jp:lab:set
++    ZADD jp:lab:rank 10 first 20 second
++    EXPIRE jp:lab:rank 60
++    ZRANGE jp:lab:rank 0 -1 WITHSCORES
++    INFO memory
++    CONFIG GET maxmemory-policy
++    DEL jp:lab:string jp:lab:hash jp:lab:list jp:lab:set jp:lab:rank
++
++String = scalar/serialized values or counters; hash = field/value map; list =
++ordered items (Laravel ready queue); set = unique membership; sorted set =
++scores (Laravel delayed/reserved queues); TTL = expiration; memory pressure
++causes eviction on cache or rejects writes on noeviction. Redis is not the
++source of truth for recruitment business records.
++
++## 5. Integration and outage checks (disposable local services only)
++
++    php artisan test --filter=DatabaseQueueCutoverTest
++    JOBPORTAL_REDIS_TEST=1 DB_CONNECTION=sqlite DB_DATABASE=:memory: DB_URL= php artisan test --filter=RecruitmentRedisQueueTest
++    php artisan test
++
++The opt-in tests only migrate in-memory SQLite and use per-test Redis prefixes.
++Three connection prefixes are verified before any writes; no FLUSHDB. Actual
++Redis worker executes jobs, verifies notification replay and reports, delayed
++retry following a forced mail failure, explicit client disconnect/reconnect,
++and a timed 10-report workload. Mail and disk are faked. Record the measured
++reports/s printed by the test; includes worker-command overhead and is not a
++production load benchmark. Normal full regression suite skips this opt-in
++suite unless requested. Run the Phase 4 gate against actual disposable MySQL;
++then run the separate worker against a dedicated MySQL dev schema and local
++Redis to validate cross-process operation.
++
++Server outage exercise, not automated by the suite:
++- With producers and workers stopped, create one test report with Redis queue
++  and stop producers again before worker runs. Verify exactly one pending job
++  using list/sorted-set counts. Give AOF time to fsync.
++- docker compose -f compose.redis.yml stop redis-queue
++- Run jobs:redis-check; expect nonzero. Verify cache still responds with
++  docker compose -f compose.redis.yml exec redis-cache redis-cli ping.
++  Do not submit real business operations during this outage: Task 1 post-commit
++  dispatch remains best effort and enqueue failure may lose an event.
++- docker compose -f compose.redis.yml start redis-queue
++- jobs:redis-check should pass again; inspect pending job count and run worker
++  to complete the existing report; verify one private file and completed status.
++  A lost/failed job must be investigated, never recreated blindly.
++- Optional cache-only outage: stop redis-cache, verify queue ping unaffected.
++  With CACHE_STORE=redis the worker/application may encounter cache errors
++  (restart signals, rate limits, etc.); do not claim automatic fallback. Task 5
++  will handle noncritical cache read fallback. Restore cache, restart worker.
++
++Record versions, queue/cache effective config (redact secrets), job counts,
++test summaries, outage/recovery and measured throughput. Runtime unavailable
++in review environment (no PHP/Composer/MySQL/Redis/Docker), so these steps
++remain unexecuted. No GitHub writes; no Horizon or feature caching yet.
+diff --git a/tests/Feature/DatabaseQueueCutoverTest.php b/tests/Feature/DatabaseQueueCutoverTest.php
+new file mode 100644
+index 0000000..ea77c3b
+--- /dev/null
++++ b/tests/Feature/DatabaseQueueCutoverTest.php
+@@ -0,0 +1,44 @@
++<?php
++
++namespace Tests\Feature;
++
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Str;
++use Tests\TestCase;
++
++class DatabaseQueueCutoverTest extends TestCase
++{
++    use RefreshDatabase;
++
++    public function test_cutover_requires_empty_pending_and_failed_database_queues(): void
++    {
++        $this->artisan('jobs:database-queue-status', ['--require-empty' => true])->assertSuccessful();
++        $now = now()->timestamp;
++        foreach ([
++            ['queue' => 'notifications', 'reserved_at' => null, 'available_at' => $now],
++            ['queue' => 'reports', 'reserved_at' => null, 'available_at' => $now + 120],
++            ['queue' => 'another-queue', 'reserved_at' => $now - 200, 'available_at' => $now],
++        ] as $row) {
++            DB::table('jobs')->insert($row + ['payload' => '{}', 'attempts' => 0, 'created_at' => $now]);
++        }
++        $this->artisan('jobs:database-queue-status', ['--require-empty' => true])
++            ->expectsOutput('Pending database jobs: 3; failed database jobs: 0')->assertFailed();
++        $this->assertDatabaseCount('jobs', 3);
++
++        DB::table('jobs')->delete(); // isolated test data only
++        foreach (['database', 'redis'] as $connection) {
++            DB::table('failed_jobs')->insert([
++                'uuid' => (string) Str::uuid(), 'connection' => $connection,
++                'queue' => 'reports', 'payload' => '{}', 'exception' => 'test',
++                'failed_at' => now(),
++            ]);
++        }
++        $this->artisan('jobs:database-queue-status', ['--require-empty' => true])
++            ->expectsOutput('Pending database jobs: 0; failed database jobs: 1')->assertFailed();
++        $this->assertDatabaseCount('failed_jobs', 2);
++        DB::table('failed_jobs')->where('connection', 'database')->delete();
++        $this->artisan('jobs:database-queue-status', ['--require-empty' => true])->assertSuccessful();
++        $this->assertDatabaseCount('failed_jobs', 1);
++    }
++}
+diff --git a/tests/Feature/RecruitmentRedisQueueTest.php b/tests/Feature/RecruitmentRedisQueueTest.php
+new file mode 100644
+index 0000000..26d8c7a
+--- /dev/null
++++ b/tests/Feature/RecruitmentRedisQueueTest.php
+@@ -0,0 +1,212 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Actions\SubmitJobApplication;
++use App\Jobs\SendApplicationConfirmation;
++use App\Mail\ApplicationConfirmationMail;
++use App\Models\Employer;
++use App\Models\Job;
++use App\Models\RecruitmentReport;
++use App\Models\User;
++use Illuminate\Http\UploadedFile;
++use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\Cache;
++use Illuminate\Support\Facades\Mail;
++use Illuminate\Support\Facades\Queue;
++use Illuminate\Support\Facades\Redis;
++use Illuminate\Support\Facades\Storage;
++use Illuminate\Support\Str;
++use Tests\TestCase;
++
++class RecruitmentRedisQueueTest extends TestCase
++{
++    private bool $redisReady = false;
++    private string $prefix;
++
++    protected function setUp(): void
++    {
++        // Skip before booting/migrating anything unless specifically requested.
++        if (getenv('JOBPORTAL_REDIS_TEST') !== '1') {
++            $this->markTestSkipped('Opt in with JOBPORTAL_REDIS_TEST=1 and dedicated local Redis.');
++        }
++        parent::setUp();
++        $this->assertTrue($this->app->environment('testing'));
++        $this->assertFalse($this->app->configurationIsCached());
++        // Deliberately only migrate in-memory SQLite here. Use the separate
++        // MySQL runbook for persisted data and separate-process worker tests.
++        $this->assertSame('sqlite', config('database.default'));
++        $this->assertSame(':memory:', config('database.connections.sqlite.database'));
++        $this->assertEmpty(config('database.connections.sqlite.url'));
++        $this->assertTrue(extension_loaded('redis'), 'Install PhpRedis for integration tests.');
++        $this->assertSame('phpredis', config('database.redis.client'));
++
++        // Prefix all Redis keys per test; NEVER clear a shared Redis database.
++        $this->prefix = 'jp:test:'.Str::uuid().':';
++        foreach (['queue', 'cache', 'queue_locks'] as $name) {
++            $this->assertSame('127.0.0.1', config("database.redis.{$name}.host"));
++            config(["database.redis.{$name}.prefix" => $this->prefix.$name.':']);
++        }
++        config([
++            'queue.default' => 'redis',
++            'queue.connections.redis.connection' => 'queue',
++            'queue.connections.redis.after_commit' => true,
++            'queue.connections.redis.block_for' => 2,
++            'queue.connections.redis.retry_after' => 150,
++            'queue.failed.driver' => 'database-uuids',
++            'queue.failed.database' => 'sqlite',
++            'cache.default' => 'redis',
++            'cache.prefix' => $this->prefix,
++            'cache.stores.redis.connection' => 'cache',
++            'cache.stores.redis.lock_connection' => 'queue_locks',
++            'recruitment.confirmation_mailer' => 'array',
++        ]);
++        // Reset managers before constructing new connections/stores so the
++        // effective prefix and selected DB are from this test's configuration.
++        Redis::clearResolvedInstance('redis');
++        $this->app->forgetInstance('redis');
++        Cache::clearResolvedInstance('cache');
++        $this->app->forgetInstance('cache');
++        Cache::clearResolvedInstance('cache.store');
++        $this->app->forgetInstance('cache.store');
++        Queue::clearResolvedInstance('queue');
++        $this->app->forgetInstance('queue');
++
++        foreach (['queue', 'cache', 'queue_locks'] as $name) {
++            $this->assertSame($this->prefix.$name.':', Redis::connection($name)->client()->getOption(\Redis::OPT_PREFIX));
++        }
++        $this->assertSame(0, Artisan::call('jobs:redis-check'), Artisan::output());
++        $this->redisReady = true;
++        $this->assertSame(0, Artisan::call('migrate', ['--force' => true]));
++        Mail::fake();
++        Storage::fake('private');
++    }
++
++    protected function tearDown(): void
++    {
++        try {
++            if ($this->redisReady) {
++                // Only our randomized prefix and known queues, no FLUSHDB.
++                foreach (['notifications', 'reports'] as $queue) {
++                    Queue::connection('redis')->clear($queue);
++                }
++            }
++        } finally {
++            parent::tearDown();
++        }
++    }
++
++    private function work(string $queue): void
++    {
++        $this->assertSame(0, Artisan::call('queue:work', [
++            'connection' => 'redis', '--queue' => $queue, '--once' => true,
++            '--sleep' => 0, '--timeout' => 75, '--tries' => 5,
++        ]));
++    }
++
++    public function test_real_redis_worker_processes_notification_and_report_with_replay(): void
++    {
++        $owner = User::factory()->create();
++        $candidate = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $application = app(SubmitJobApplication::class)->execute($candidate, $job, ['expected_salary' => 50000],
++            UploadedFile::fake()->create('private.pdf', 50, 'application/pdf'));
++        $this->assertDatabaseCount('jobs', 0);
++        $this->assertDatabaseCount('notifications', 0);
++        $this->assertSame(1, Queue::connection('redis')->size('notifications'));
++        Mail::assertNothingSent();
++
++        $this->work('notifications');
++        $this->assertSame(0, Queue::connection('redis')->size('notifications'));
++        $this->assertDatabaseCount('failed_jobs', 0);
++        $this->assertDatabaseCount('notifications', 2);
++        Mail::assertSent(ApplicationConfirmationMail::class);
++        SendApplicationConfirmation::dispatch($application->id, $job->id, $job->company_id,
++            $application->statusHistory()->sole()->id)->onQueue('notifications');
++        $this->work('notifications');
++        $this->assertDatabaseCount('notifications', 2);
++        Mail::assertSentCount(1);
++
++        $id = $this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
++            ->assertAccepted()->json('id');
++        $this->assertSame(1, Queue::connection('redis')->size('reports'));
++        $this->work('reports');
++        $report = RecruitmentReport::findOrFail($id);
++        $this->assertSame('completed', $report->status);
++        Storage::disk('private')->assertExists($report->path);
++        $this->assertSame(0, Queue::connection('redis')->size('reports'));
++        $this->assertDatabaseCount('failed_jobs', 0);
++    }
++
++    public function test_disconnect_and_reconnect_preserve_pending_work(): void
++    {
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $id = $this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
++            ->assertAccepted()->json('id');
++        $this->assertSame(1, Queue::connection('redis')->size('reports'));
++        // Close the client socket and explicitly resolve a fresh connection.
++        // This is a reconnect, not a server outage; the runbook tests stop/start.
++        Redis::connection('queue')->disconnect();
++        Redis::purge('queue');
++        $this->assertTrue((bool) Redis::connection('queue')->ping());
++        $this->assertSame(1, Queue::connection('redis')->size('reports'));
++        $this->work('reports');
++        $this->assertSame('completed', RecruitmentReport::findOrFail($id)->status);
++    }
++
++    public function test_redis_delayed_retry_after_mail_failure_preserves_notifications(): void
++    {
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $candidate = User::factory()->create();
++        app(SubmitJobApplication::class)->execute($candidate, $job, ['expected_salary' => 50000],
++            UploadedFile::fake()->create('private.pdf', 50, 'application/pdf'));
++        config(['recruitment.confirmation_mailer' => 'log']);
++        $this->work('notifications');
++        $this->assertDatabaseCount('notifications', 2);
++        $this->assertDatabaseCount('failed_jobs', 0);
++        $this->assertSame(1, Queue::connection('redis')->size('notifications'));
++        Mail::assertNothingSent();
++
++        // Move only this test job's delayed score forward; no sleep or live keys.
++        $redis = Redis::connection('queue');
++        $key = 'queues:notifications:delayed';
++        $members = $redis->zrange($key, 0, -1);
++        $this->assertCount(1, $members);
++        $redis->zadd($key, now()->timestamp, $members[0]);
++        config(['recruitment.confirmation_mailer' => 'array']);
++        $this->work('notifications');
++        $this->assertSame(0, Queue::connection('redis')->size('notifications'));
++        $this->assertDatabaseCount('notifications', 2);
++        $this->assertDatabaseCount('failed_jobs', 0);
++        Mail::assertSentCount(1);
++    }
++
++    public function test_small_report_queue_workload_records_measured_throughput(): void
++    {
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        // Request once through the authorized route to establish a valid owner
++        // and tenant; the remaining reports use the same trusted fixture.
++        $ids = [$this->actingAs($owner)->postJson(route('recruitment-reports.store', $job->company_id))
++            ->assertAccepted()->json('id')];
++        for ($i = 0; $i < 9; $i++) {
++            $report = RecruitmentReport::forceCreate([
++                'company_id' => $job->company_id, 'requested_by' => $owner->id, 'status' => 'pending',
++            ]);
++            \App\Jobs\GenerateRecruitmentReport::dispatch($report->id)->onQueue('reports');
++            $ids[] = $report->id;
++        }
++        $this->assertSame(10, Queue::connection('redis')->size('reports'));
++        $start = hrtime(true);
++        foreach ($ids as $id) {
++            $this->work('reports');
++        }
++        $seconds = max((hrtime(true) - $start) / 1e9, 0.000001);
++        $this->assertSame(10, RecruitmentReport::query()->whereIn('id', $ids)->where('status', 'completed')->count());
++        $this->assertSame(0, Queue::connection('redis')->size('reports'));
++        $this->assertDatabaseCount('failed_jobs', 0);
++        fwrite(STDOUT, sprintf("\nRedis report worker: 10 reports in %.3fs (%.2f reports/s)\n", $seconds, 10 / $seconds));
++    }
++}

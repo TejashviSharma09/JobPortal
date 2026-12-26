@@ -166,17 +166,45 @@ return [
             'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
         ],
 
+        // Dedicated standalone non-evicting queue service. No fallback to
+        // REDIS_URL: that could silently route queue and cache to one instance.
+        'queue' => [
+            'host' => env('REDIS_QUEUE_HOST', '127.0.0.1'),
+            'username' => env('REDIS_QUEUE_USERNAME'),
+            'password' => env('REDIS_QUEUE_PASSWORD'),
+            'port' => (int) env('REDIS_QUEUE_PORT', 6379),
+            'database' => (int) env('REDIS_QUEUE_DB', 0),
+            'prefix' => env('REDIS_QUEUE_PREFIX', 'jobportal:queue:'),
+            'timeout' => (float) env('REDIS_CONNECT_TIMEOUT', 2),
+            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
+            'options' => ['persistent' => false],
+        ],
+
+        // Disposable cache values on a physically separate instance.
         'cache' => [
-            'url' => env('REDIS_URL'),
-            'host' => env('REDIS_HOST', '127.0.0.1'),
-            'username' => env('REDIS_USERNAME'),
-            'password' => env('REDIS_PASSWORD'),
-            'port' => env('REDIS_PORT', '6379'),
-            'database' => env('REDIS_CACHE_DB', '1'),
-            'max_retries' => env('REDIS_MAX_RETRIES', 3),
-            'backoff_algorithm' => env('REDIS_BACKOFF_ALGORITHM', 'decorrelated_jitter'),
-            'backoff_base' => env('REDIS_BACKOFF_BASE', 100),
-            'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
+            'host' => env('REDIS_CACHE_HOST', '127.0.0.1'),
+            'username' => env('REDIS_CACHE_USERNAME'),
+            'password' => env('REDIS_CACHE_PASSWORD'),
+            'port' => (int) env('REDIS_CACHE_PORT', 6380),
+            'database' => (int) env('REDIS_CACHE_DB', 0),
+            'prefix' => env('REDIS_CACHE_PREFIX', 'jobportal:cache:'),
+            'timeout' => (float) env('REDIS_CONNECT_TIMEOUT', 2),
+            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
+            'options' => ['persistent' => false],
+        ],
+
+        // Cache::lock and queue WithoutOverlapping must not use an evicting
+        // cache server. Separate logical DB on the non-evicting queue instance.
+        'queue_locks' => [
+            'host' => env('REDIS_QUEUE_HOST', '127.0.0.1'),
+            'username' => env('REDIS_QUEUE_USERNAME'),
+            'password' => env('REDIS_QUEUE_PASSWORD'),
+            'port' => (int) env('REDIS_QUEUE_PORT', 6379),
+            'database' => (int) env('REDIS_LOCK_DB', 2),
+            'prefix' => env('REDIS_LOCK_PREFIX', 'jobportal:locks:'),
+            'timeout' => (float) env('REDIS_CONNECT_TIMEOUT', 2),
+            'read_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
+            'options' => ['persistent' => false],
         ],
 
     ],
