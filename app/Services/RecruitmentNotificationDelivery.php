@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Mail\ApplicationConfirmationMail;
+use App\Mail\CompanyInvitationMail;
+use App\Models\CompanyInvitation;
 use App\Models\JobApplication;
 use App\Models\User;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -82,15 +84,7 @@ class RecruitmentNotificationDelivery
                 $claim->update(['claim_token' => null, 'claimed_until' => null, 'updated_at' => now()]);
                 return;
             }
-            $mailer = config('recruitment.confirmation_mailer');
-            $transport = config("mail.mailers.{$mailer}.transport");
-            // Only the dedicated local array sink or a real explicit transport.
-            // Failover/round-robin could inadvertently include a logging mailer.
-            if (!in_array($transport, ['array', 'smtp', 'ses', 'ses-v2', 'postmark', 'resend', 'sendmail'], true)
-                || (app()->isProduction() && $transport === 'array')) {
-                throw new RuntimeException('Configure a non-logging confirmation mail transport.');
-            }
-            Mail::mailer($mailer)->to($candidate->email)->send(new ApplicationConfirmationMail);
+            Mail::mailer($this->recruitmentMailer())->to($candidate->email)->send(new ApplicationConfirmationMail);
             // If the process dies after provider acceptance but before this write,
             // retry may deliver another email. The provider has no idempotency key.
             $claim->update([
@@ -100,6 +94,67 @@ class RecruitmentNotificationDelivery
             $claim->update(['claim_token' => null, 'claimed_until' => null, 'updated_at' => now()]);
             throw new RuntimeException('Confirmation mail delivery failed.');
         }
+    }
+
+    public function companyInvitationMail(int $invitationId): void
+    {
+        $token = (string) Str::uuid();
+        $claimed = DB::transaction(function () use ($invitationId, $token): bool {
+            $invitation = CompanyInvitation::query()->lockForUpdate()->find($invitationId);
+            if (!$invitation || !$invitation->isPending() || $invitation->mail_sent_at !== null) {
+                return false;
+            }
+            if ($invitation->mail_claimed_until?->isFuture()) {
+                throw new RuntimeException('Invitation delivery is already claimed.');
+            }
+            if (!$invitation->forceFill([
+                'mail_claim_token' => $token, 'mail_claimed_until' => now()->addSeconds(120),
+            ])->saveOrFail()) {
+                throw new RuntimeException('Invitation delivery could not be claimed.');
+            }
+
+            return true;
+        });
+        if (!$claimed) {
+            return;
+        }
+
+        $claim = CompanyInvitation::query()->whereKey($invitationId)->where('mail_claim_token', $token);
+        try {
+            // The scalar queue payload never contains recipient email or a bearer secret.
+            $invitation = (clone $claim)->first();
+            $company = $invitation?->company()->first();
+            $inviter = $invitation?->inviter()->first();
+            if (!$invitation || !$invitation->isPending() || !$company || !$inviter
+                || !Gate::forUser($inviter)->allows('manageRecruiters', $company)
+                || !Gate::forUser($inviter)->allows('assignRole', [$company, $invitation->role])) {
+                $claim->update(['mail_claim_token' => null, 'mail_claimed_until' => null]);
+                return;
+            }
+
+            Mail::mailer($this->recruitmentMailer())->to($invitation->email)->send(new CompanyInvitationMail);
+            // Like confirmation mail, a crash after provider acceptance but before
+            // recording delivery can still cause a duplicate email.
+            $claim->update([
+                'mail_sent_at' => now(), 'mail_claim_token' => null, 'mail_claimed_until' => null,
+            ]);
+        } catch (Throwable) {
+            $claim->update(['mail_claim_token' => null, 'mail_claimed_until' => null]);
+            throw new RuntimeException('Invitation mail delivery failed.');
+        }
+    }
+
+    private function recruitmentMailer(): string
+    {
+        $mailer = config('recruitment.confirmation_mailer');
+        $transport = config("mail.mailers.{$mailer}.transport");
+        // Only a local array sink or an explicitly configured, non-logging transport.
+        if (!in_array($transport, ['array', 'smtp', 'ses', 'ses-v2', 'postmark', 'resend', 'sendmail'], true)
+            || (app()->isProduction() && $transport === 'array')) {
+            throw new RuntimeException('Configure a non-logging recruitment mail transport.');
+        }
+
+        return $mailer;
     }
 
     private function key(int $applicationId, int $recipientId, string $effect): string

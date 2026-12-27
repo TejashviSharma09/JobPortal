@@ -13,6 +13,8 @@ use App\Http\Controllers\SavedJobController;
 use App\Http\Controllers\ResumeController;
 use App\Http\Controllers\CompanyProfileController;
 use App\Http\Controllers\CompanyMembershipController;
+use App\Http\Controllers\CompanyInvitationController;
+use App\Http\Controllers\RecruiterDashboardController;
 use App\Http\Controllers\RecruitingCompanyController;
 use App\Http\Controllers\CvDownloadController;
 use App\Http\Controllers\EmployerController;
@@ -97,6 +99,16 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             ->middleware('throttle:20,1')->name('company-members.store');
         Route::patch('companies/{company}/members/{member}', [CompanyMembershipController::class, 'update'])
             ->whereNumber('member')->middleware('throttle:20,1')->name('company-members.update');
+
+        Route::get('companies/{company}/invitations', [CompanyInvitationController::class, 'index'])->name('company-invitations.index');
+        Route::post('companies/{company}/invitations', [CompanyInvitationController::class, 'store'])
+            ->middleware('throttle:10,1')->name('company-invitations.store');
+        Route::delete('companies/{company}/invitations/{invitation}', [CompanyInvitationController::class, 'destroy'])
+            ->whereNumber('invitation')->middleware('throttle:20,1')->name('company-invitations.destroy');
+        Route::get('my-company-invitations', [CompanyInvitationController::class, 'inbox'])->name('my-company-invitations.index');
+        Route::post('my-company-invitations/{invitation}/accept', [CompanyInvitationController::class, 'accept'])
+            ->whereNumber('invitation')->middleware('throttle:20,1')->name('my-company-invitations.accept');
+        Route::get('companies/{company}/dashboard', RecruiterDashboardController::class)->name('recruiter-dashboard.show');
 
         Route::get('platform-admin', \App\Http\Controllers\PlatformAdminController::class)
             ->middleware('can:access-platform-admin')->name('platform-admin.index');

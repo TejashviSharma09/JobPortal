@@ -17,6 +17,11 @@ class Company extends Model
     
     protected $fillable = ['name', 'slug', 'website', 'description'];
 
+    public function invitations(): HasMany
+    {
+        return $this->hasMany(CompanyInvitation::class);
+    }
+
     public function memberships(): HasMany
     {
         return $this->hasMany(CompanyMembership::class);

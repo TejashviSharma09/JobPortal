@@ -5,6 +5,7 @@
         <div>
             <h1 class="text-xl font-semibold">{{ $company->name }}</h1>
             <a class="text-sm text-indigo-600 underline" href="{{ route('recruiting-companies.index') }}">Switch company</a>
+            <a class="ml-2 text-sm text-indigo-600 underline" href="{{ route('recruiter-dashboard.show', $company) }}">Dashboard</a>
             @can('update', $company)
                 <a class="ml-2 text-sm text-indigo-600 underline" href="{{ route('company-profile.edit', $company) }}">Company profile</a>
             @endcan

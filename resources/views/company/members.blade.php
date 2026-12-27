@@ -1,6 +1,7 @@
 <x-layout>
     <a class="text-sm text-indigo-700 underline" href="{{ route('employer-job-post.index', ['company_id' => $company->id]) }}">Back to company jobs</a>
     <h1 class="my-4 text-xl font-semibold">{{ $company->name }} — Memberships</h1>
+    <x-link-button :href="route('company-invitations.index', $company)">Manage invitations</x-link-button>
 
     @if($errors->any())
         <ul class="mb-4 list-disc pl-5 text-sm text-red-700">
@@ -10,7 +11,7 @@
         </ul>
     @endif
     <x-card class="mb-4">
-        <h2 class="mb-2 text-lg font-medium">Provision an approved recruiter</h2>
+        <h2 class="mb-2 text-lg font-medium">Directly provision an approved recruiter</h2>
         <p class="mb-4 text-sm">Use the exact email of an existing verified account after confirming the person's identity and company authorization outside the platform. This activates access immediately; no invitation is sent.</p>
         <form method="POST" action="{{ route('company-members.store', $company) }}" class="space-y-3">
             @csrf
