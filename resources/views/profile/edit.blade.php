@@ -2,7 +2,7 @@
     <x-card>
 
         <h1 class="text-2xl font-bold mb-6">
-            My Profile
+            {{ __('My Profile') }}
         </h1>
 
         <form
@@ -20,7 +20,7 @@
 
                 <div>
                     <x-label for="avatar">
-                        Profile picture
+                        {{ __('Profile picture') }}
                     </x-label>
 
                     <input
@@ -32,7 +32,7 @@
                     >
 
                     <p class="text-xs text-slate-500 mt-2">
-                        JPG, PNG or WebP. Maximum 5 MB.
+                        {{ __('JPG, PNG or WebP. Maximum 5 MB.') }}
                     </p>
 
                     @error('avatar')
@@ -47,9 +47,9 @@
             <hr>
 
             @foreach([
-                'name' => 'Full Name',
-                'email' => 'Email Address',
-                'phone' => 'Phone Number'
+                'name' => __('Full Name'),
+                'email' => __('Email Address'),
+                'phone' => __('Phone Number')
             ] as $field => $label)
 
                 <div>
@@ -73,12 +73,12 @@
             @endforeach
 
             <div>
-                <x-label for="bio">Bio</x-label>
+                <x-label for="bio">{{ __('Bio') }}</x-label>
 
                 <x-text-input
                     name="bio"
                     :value="$user->bio"
-                    placeholder="Tell us about yourself"
+                    :placeholder="__('Tell us about yourself')"
                     :form-ref="null"
                     type="textarea"
                     rows="4"
@@ -91,13 +91,13 @@
                 <label class="flex items-center gap-2 text-sm">
                     <input type="checkbox" name="recruitment_digest_enabled" value="1"
                         @checked(old('recruitment_digest_enabled', $user->recruitment_digest_enabled))>
-                    Daily recruitment digest in my company dashboard
+                    {{ __('Daily recruitment digest in my company dashboard') }}
                 </label>
                 @error('recruitment_digest_enabled') <p class="text-red-600 text-sm">{{ $message }}</p> @enderror
             </div>
 
             <x-label for="current_password">
-                Current password
+                {{ __('Current password') }}
             </x-label>
 
             <x-text-input
@@ -107,11 +107,11 @@
             />
 
             <p class="text-xs text-slate-500">
-                Required when changing your email address.
+                {{ __('Required when changing your email address.') }}
             </p>
 
             <x-button>
-                Save Changes
+                {{ __('Save Changes') }}
             </x-button>
 
         </form>
@@ -127,7 +127,7 @@
                 @method('DELETE')
 
                 <button type="submit" class="text-red-600 text-sm">
-                    Remove profile picture
+                    {{ __('Remove profile picture') }}
                 </button>
             </form>
 

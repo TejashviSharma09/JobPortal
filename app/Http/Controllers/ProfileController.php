@@ -61,7 +61,7 @@ class ProfileController extends Controller
                     if (!is_string($password) || !Hash::check($password, $user->password)) {
                         throw ValidationException::withMessages([
                             'current_password' =>
-                                'Enter your current password to change your email.',
+                                __('Enter your current password to change your email.'),
                         ]);
                     }
 
@@ -97,16 +97,16 @@ class ProfileController extends Controller
                 report($exception);
 
                 return redirect()->route('verification.notice')
-                    ->with('error', 'Email changed, but the verification link could not be sent. Please resend it.');
+                    ->with('error', __('Email changed, but the verification link could not be sent. Please resend it.'));
             }
 
             return redirect()->route('verification.notice')
-                ->with('success', 'Email changed. Verify your new email address.');
+                ->with('success', __('Email changed. Verify your new email address.'));
         }
 
         return back()->with(
             'success',
-            'Profile updated successfully.'
+            __('Profile updated successfully.')
         );
     }
 

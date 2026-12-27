@@ -52,13 +52,13 @@ class RecruitmentReportController extends Controller
                 ->update(['status' => 'failed']);
             Log::warning('Recruitment report enqueue failed.');
             if ($request->boolean('web') && !$request->expectsJson()) {
-                return redirect()->route('recruitment-reports.index', $company)->with('error', 'Report enqueue failed.');
+                return redirect()->route('recruitment-reports.index', $company)->with('error', __('Report enqueue failed.'));
             }
             return response()->json(['id' => $report->id, 'status' => 'failed'], 503);
         }
 
         if ($request->boolean('web') && !$request->expectsJson()) {
-            return redirect()->route('recruitment-reports.index', $company)->with('success', 'Report requested. Refresh to check its status.');
+            return redirect()->route('recruitment-reports.index', $company)->with('success', __('Report requested. Refresh to check its status.'));
         }
         return response()->json([
             'id' => $report->id,

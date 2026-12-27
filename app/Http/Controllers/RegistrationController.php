@@ -31,6 +31,14 @@ class RegistrationController extends Controller
                 // Always hash raw input, even if it resembles a valid password hash.
                 $data['password'] = Hash::make($data['password']);
                 $user = User::create($data);
+                $locale = $request->session()->get('locale');
+                $timezone = $request->session()->get('display_timezone');
+                if (\App\Services\Localization::validLocale($locale) || \App\Services\Localization::validTimezone($timezone)) {
+                    $user->forceFill([
+                        'locale' => \App\Services\Localization::validLocale($locale) ? $locale : null,
+                        'timezone' => \App\Services\Localization::validTimezone($timezone) ? $timezone : null,
+                    ])->saveOrFail();
+                }
                 // Do not inherit an abandoned token associated with a reused email.
                 Password::broker()->deleteToken($user);
 
@@ -38,7 +46,7 @@ class RegistrationController extends Controller
             });
         } catch (UniqueConstraintViolationException $exception) {
             if (User::where('email', $request->validated('email'))->exists()) {
-                throw ValidationException::withMessages(['email' => 'This email is already registered.']);
+                throw ValidationException::withMessages(['email' => __('This email is already registered.')]);
             }
 
             throw $exception;
@@ -53,7 +61,7 @@ class RegistrationController extends Controller
             report($exception);
 
             return redirect()->route('verification.notice')
-                ->with('error', 'Your account was created, but the verification email could not be sent. Please resend it.');
+                ->with('error', __('Your account was created, but the verification email could not be sent. Please resend it.'));
         }
 
         return redirect()->route('verification.notice');

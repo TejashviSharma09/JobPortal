@@ -34,7 +34,7 @@ class PasswordResetController extends Controller
         }
 
         // Identical response for existing, missing and broker-throttled accounts.
-        return back()->with('success', 'If that email is registered, a password reset link will be sent.');
+        return back()->with('success', __('If that email is registered, a password reset link will be sent.'));
     }
 
     public function edit(Request $request, string $token): Response
@@ -79,7 +79,7 @@ class PasswordResetController extends Controller
         });
 
         if ($status !== Password::PASSWORD_RESET) {
-            return back()->withErrors(['email' => 'This reset link is invalid or expired.'])
+            return back()->withErrors(['email' => __('This reset link is invalid or expired.')])
                 ->withInput($request->only('email'));
         }
 
@@ -88,6 +88,6 @@ class PasswordResetController extends Controller
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
-        return redirect()->route('auth.create')->with('success', 'Password reset. Sign in with your new password.');
+        return redirect()->route('auth.create')->with('success', __('Password reset. Sign in with your new password.'));
     }
 }

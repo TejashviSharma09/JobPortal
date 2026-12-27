@@ -16,7 +16,7 @@ class ApplicationStatusController extends Controller
         $expected = array_map(fn ($status) => ApplicationStatus::from($status), $request->validated('applications'));
         $count = $action->bulk($request->user(), $job, $expected, ApplicationStatus::from($request->validated('status')));
 
-        return to_route('employer-job-post.applications', $job)->with('success', "{$count} application(s) updated.");
+        return to_route('employer-job-post.applications', $job)->with('success', trans_choice('recruitment.applications_updated', $count, ['count' => \App\Services\Localization::number($count)]));
     }
 
     public function update(UpdateApplicationStatusRequest $request, JobApplication $jobApplication, TransitionApplicationStatus $action)
@@ -29,6 +29,6 @@ class ApplicationStatusController extends Controller
         );
 
         return redirect()->route('employer-job-post.applications', $jobApplication->job_id)
-            ->with('success', 'Application status updated.');
+            ->with('success', __('Application status updated.'));
     }
 }

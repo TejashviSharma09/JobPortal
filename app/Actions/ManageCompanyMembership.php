@@ -24,11 +24,11 @@ class ManageCompanyMembership
 
             $target = User::query()->where('email', $email)->lockForUpdate()->first();
             if (!$target || !$target->hasVerifiedEmail()) {
-                throw ValidationException::withMessages(['email' => 'Select an existing verified account.']);
+                throw ValidationException::withMessages(['email' => __('Select an existing verified account.')]);
             }
 
             if ($target->id === $actor->id || $company->memberships()->where('user_id', $target->id)->exists()) {
-                throw ValidationException::withMessages(['email' => 'This account already has a membership. Manage it in the list.']);
+                throw ValidationException::withMessages(['email' => __('This account already has a membership. Manage it in the list.')]);
             }
 
             $membership = $company->memberships()->make();
@@ -56,12 +56,12 @@ class ManageCompanyMembership
             Gate::forUser($actor)->authorize('assignRole', [$company, $role]);
 
             if (!in_array($status, [MembershipStatus::Active, MembershipStatus::Suspended], true)) {
-                throw ValidationException::withMessages(['status' => 'Invalid membership status.']);
+                throw ValidationException::withMessages(['status' => __('Invalid membership status.')]);
             }
 
             if ($status === MembershipStatus::Active
                 && !User::query()->lockForUpdate()->findOrFail($member->user_id)->hasVerifiedEmail()) {
-                throw ValidationException::withMessages(['status' => 'Only a verified account can be activated.']);
+                throw ValidationException::withMessages(['status' => __('Only a verified account can be activated.')]);
             }
 
             $previous = ['role' => $member->role->value, 'status' => $member->status->value];

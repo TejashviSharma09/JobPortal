@@ -40,7 +40,7 @@ class ReviewJobApplication
             $evaluation = $application->evaluations()->where('reviewer_id', $actor->id)->lockForUpdate()->first();
             $revision = $evaluation?->revision ?? 0;
             if ((int) $data['revision'] !== $revision) {
-                throw ValidationException::withMessages(['revision' => 'Your evaluation changed. Reload the application and try again.']);
+                throw ValidationException::withMessages(['revision' => __('Your evaluation changed. Reload the application and try again.')]);
             }
 
             $evaluation ??= $application->evaluations()->make();

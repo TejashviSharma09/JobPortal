@@ -6,7 +6,7 @@
         <form class="mt-2" method="POST" action="{{ route('employer-job-post.submit-review', $job) }}">
             @csrf
             @method('PATCH')
-            <x-button>Submit for approval</x-button>
+            <x-button>{{ __('Submit for approval') }}</x-button>
         </form>
     @endif
 
@@ -17,13 +17,13 @@
             @if($state === \App\Enums\JobStatus::PendingApproval)
                 <input type="hidden" name="review_version" value="{{ $job->review_version }}">
             @endif
-            <label class="block text-sm">Schedule publication (UTC, blank for immediate)
+            <label class="block text-sm">{{ __('Schedule publication (UTC, blank for immediate)') }}
                 <input class="block rounded border border-slate-300 p-2" type="datetime-local" name="scheduled_publish_at">
             </label>
-            <label class="block text-sm">Optional expiry (UTC)
+            <label class="block text-sm">{{ __('Optional expiry (UTC)') }}
                 <input class="block rounded border border-slate-300 p-2" type="datetime-local" name="expires_at">
             </label>
-            <x-button>{{ $state === \App\Enums\JobStatus::PendingApproval ? 'Approve and publish / schedule' : 'Publish / schedule' }}</x-button>
+            <x-button>{{ $state === \App\Enums\JobStatus::PendingApproval ? __('Approve and publish / schedule') : __('Publish / schedule') }}</x-button>
         </form>
     @endif
 
@@ -32,10 +32,10 @@
             @csrf
             @method('PATCH')
             <input type="hidden" name="review_version" value="{{ $job->review_version }}">
-            <label class="block text-sm">Rejection reason
+            <label class="block text-sm">{{ __('Rejection reason') }}
                 <textarea class="block w-full rounded border border-slate-300 p-2" name="reason" maxlength="500" required></textarea>
             </label>
-            <x-button>Reject</x-button>
+            <x-button>{{ __('Reject') }}</x-button>
         </form>
     @endif
 
@@ -45,7 +45,7 @@
             @method('PATCH')
             <input type="hidden" name="expected_status" value="{{ $job->status->value }}">
             <input type="hidden" name="review_version" value="{{ $job->review_version }}">
-            <x-button>{{ $state === \App\Enums\JobStatus::Scheduled ? 'Cancel schedule' : 'Withdraw review request' }}</x-button>
+            <x-button>{{ $state === \App\Enums\JobStatus::Scheduled ? __('Cancel schedule') : __('Withdraw review request') }}</x-button>
         </form>
     @endif
 
@@ -53,7 +53,7 @@
         <form class="mt-3" method="POST" action="{{ route('employer-job-post.close', $job) }}">
             @csrf
             @method('PATCH')
-            <x-button>Close job</x-button>
+            <x-button>{{ __('Close job') }}</x-button>
         </form>
     @endif
 @endunless

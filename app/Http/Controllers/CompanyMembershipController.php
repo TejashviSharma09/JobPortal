@@ -26,7 +26,7 @@ class CompanyMembershipController extends Controller
     {
         $action->provision($request->user(), $company, $request->validated('email'), MembershipRole::from($request->validated('role')));
 
-        return redirect()->route('company-members.index', $company)->with('success', 'Membership provisioned.');
+        return redirect()->route('company-members.index', $company)->with('success', __('Membership provisioned.'));
     }
 
     public function update(UpdateCompanyMemberRequest $request, Company $company, string $member, ManageCompanyMembership $action)
@@ -36,6 +36,6 @@ class CompanyMembershipController extends Controller
         $action->update($request->user(), $company, $memberId,
             MembershipRole::from($request->validated('role')), MembershipStatus::from($request->validated('status')));
 
-        return redirect()->route('company-members.index', $company)->with('success', 'Membership updated.');
+        return redirect()->route('company-members.index', $company)->with('success', __('Membership updated.'));
     }
 }

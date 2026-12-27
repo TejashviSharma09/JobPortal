@@ -3,7 +3,7 @@
         <label for="{{ $name }}" class="mb-1 flex items-center">
             <input type="radio" id="{{ $name }}" name="{{ $name }}" value="" 
             @checked(!request($name)) />
-            <span class="ml-1">All</span>
+            <span class="ml-1">{{ __('All') }}</span>
         </label>
     @endif
     @foreach ($optionsWithLabels as $label => $option)

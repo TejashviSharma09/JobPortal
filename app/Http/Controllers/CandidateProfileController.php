@@ -44,6 +44,6 @@ class CandidateProfileController extends Controller
             }
         });
 
-        return redirect()->route('candidate-profile.edit')->with('success', 'Candidate profile updated.');
+        return redirect()->route('candidate-profile.edit')->with('success', __('Candidate profile updated.'));
     }
 }

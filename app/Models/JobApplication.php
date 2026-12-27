@@ -44,10 +44,10 @@ class JobApplication extends Model
         if (is_numeric($amount) && $amount >= 0
             && is_string($currency) && preg_match('/^[A-Z]{3}$/D', $currency)
             && is_string($period) && SalaryPeriod::tryFrom($period)) {
-            return $currency.' '.number_format((float) $amount, 2).' / '.$period;
+            return \App\Services\Localization::money($currency, $amount).' / '. __($period);
         }
 
-        return number_format($this->expected_salary).' (legacy units unspecified)';
+        return \App\Services\Localization::number($this->expected_salary).' ('.__('legacy units unspecified').')';
     }
     
     public function interviews(): HasMany

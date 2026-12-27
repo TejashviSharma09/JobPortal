@@ -40,7 +40,7 @@ class EmailVerificationController extends Controller
             event(new Verified($verified));
         }
 
-        return redirect()->intended(route('jobs.index'))->with('success', 'Email verified.');
+        return redirect()->intended(route('jobs.index'))->with('success', __('Email verified.'));
     }
 
     public function send(Request $request): RedirectResponse
@@ -54,9 +54,9 @@ class EmailVerificationController extends Controller
         } catch (TransportExceptionInterface $exception) {
             report($exception);
 
-            return back()->with('error', 'The verification email could not be sent. Please try again later.');
+            return back()->with('error', __('The verification email could not be sent. Please try again later.'));
         }
 
-        return back()->with('success', 'A new verification link has been sent.');
+        return back()->with('success', __('A new verification link has been sent.'));
     }
 }

@@ -93,7 +93,7 @@ class EmployerJobPostController extends Controller
         });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $company->id])
-            ->with('success', 'Draft job created. Submit for review or publish if authorized.');
+            ->with('success', __('Draft job created. Submit for review or publish if authorized.'));
     }
 
     public function edit(Job $employerJobPost)
@@ -126,7 +126,7 @@ class EmployerJobPostController extends Controller
         });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
-            ->with('success', 'Job updated successfully.');
+            ->with('success', __('Job updated successfully.'));
     }
 
     public function restore(Job $job, JobLifecycle $lifecycle, Request $request)
@@ -146,7 +146,7 @@ class EmployerJobPostController extends Controller
         }, 3);
 
         return redirect()->route('employer-job-post.index', ['company_id' => $job->company_id])
-            ->with('success', 'Job restored.');
+            ->with('success', __('Job restored.'));
     }
 
     /**
@@ -164,7 +164,7 @@ class EmployerJobPostController extends Controller
             if (\App\Models\Interview::query()->scheduled()
                 ->whereIn('job_application_id', $job->jobApplications()->select('job_applications.id'))
                 ->lockForUpdate()->first(['id'])) {
-                throw ValidationException::withMessages(['status' => 'Cancel or complete scheduled interviews before archiving this job.']);
+                throw ValidationException::withMessages(['status' => __('Cancel or complete scheduled interviews before archiving this job.')]);
             }
             $lifecycle->retirePublicationForArchive($job, now(), $actor);
             if (!$job->delete()) {
@@ -174,7 +174,7 @@ class EmployerJobPostController extends Controller
         }, 3);
 
         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
-            ->with('success', 'Job archived.');
+            ->with('success', __('Job archived.'));
     }
 
     private function saveDetails(Job $job, JobPostRequest $request) : void {
@@ -185,7 +185,7 @@ class EmployerJobPostController extends Controller
         $job->fill($request->safe()->only(['title', 'location', 'salary', 'description', 'experience', 'category']));
         $category = Category::firstOrCreate(['slug' => Str::slug($data['category'])], ['name' => $data['category']]);
         if ($category->name !== $data['category']) {
-            throw ValidationException::withMessages(['category' => 'Conflicting category mapping. Contact the administrator.']);
+            throw ValidationException::withMessages(['category' => __('Conflicting category mapping. Contact the administrator.')]);
         }
         $job->categoryRecord()->associate($category);
 
@@ -201,7 +201,7 @@ class EmployerJobPostController extends Controller
         // in a later compensation workflow; never silently reinterpret legacy units.
         if ($job->exists && $job->hasStructuredSalaryData()) {
             if ((int) $oldSalary !== (int) $job->salary || !empty($data['currency']) || !empty($data['salary_period'])) {
-                throw ValidationException::withMessages(['salary' => 'Structured compensation is preserved; use the existing salary value.']);
+                throw ValidationException::withMessages(['salary' => __('Structured compensation is preserved; use the existing salary value.')]);
             }
         } elseif (!empty($data['currency']) && !empty($data['salary_period'])) {
             $job->salary_min = $data['salary'];

@@ -47,10 +47,10 @@ class CompanyInvitation extends Model
     public function statusLabel(): string
     {
         return match (true) {
-            $this->accepted_at !== null => 'Accepted',
-            $this->revoked_at !== null => 'Revoked',
-            !$this->isPending() => 'Expired',
-            default => 'Pending',
+            $this->accepted_at !== null => __('Accepted'),
+            $this->revoked_at !== null => __('Revoked'),
+            !$this->isPending() => __('Expired'),
+            default => __('Pending'),
         };
     }
 

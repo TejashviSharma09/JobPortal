@@ -84,7 +84,7 @@ class RecruitmentNotificationDelivery
                 $claim->update(['claim_token' => null, 'claimed_until' => null, 'updated_at' => now()]);
                 return;
             }
-            Mail::mailer($this->recruitmentMailer())->to($candidate->email)->send(new ApplicationConfirmationMail);
+            Mail::mailer($this->recruitmentMailer())->to($candidate->email)->send((new ApplicationConfirmationMail)->locale($candidate->preferredLocale()));
             // If the process dies after provider acceptance but before this write,
             // retry may deliver another email. The provider has no idempotency key.
             $claim->update([
@@ -132,7 +132,10 @@ class RecruitmentNotificationDelivery
                 return;
             }
 
-            Mail::mailer($this->recruitmentMailer())->to($invitation->email)->send(new CompanyInvitationMail);
+            $locale = User::where('email', $invitation->email)->first()?->preferredLocale()
+                ?? Localization::defaultLocale();
+            Mail::mailer($this->recruitmentMailer())->to($invitation->email)
+                ->send((new CompanyInvitationMail)->locale($locale));
             // Like confirmation mail, a crash after provider acceptance but before
             // recording delivery can still cause a duplicate email.
             $claim->update([

@@ -222,15 +222,15 @@ class Job extends Model
         if (is_numeric($min) && is_numeric($max) && $min >= 0 && $max >= $min
             && is_string($currency) && preg_match('/^[A-Z]{3}$/D', $currency)
             && is_string($period) && SalaryPeriod::tryFrom($period)) {
-            $range = number_format((float) $min, 2);
+            $range = \App\Services\Localization::number($min, 2);
             if ((float) $max !== (float) $min) {
-                $range .= ' – '.number_format((float) $max, 2);
+                $range .= ' – '.\App\Services\Localization::number($max, 2);
             }
 
-            return $currency.' '.$range.' / '.$period;
+            return $currency.' '.$range.' / '. __($period);
         }
 
-        return number_format($this->salary).' (legacy units unspecified)';
+        return \App\Services\Localization::number($this->salary).' ('.__('legacy units unspecified').')';
     }
 
     public function scopeForExperience(Builder $query, ExperienceLevel|string $level): Builder

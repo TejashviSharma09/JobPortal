@@ -23,13 +23,13 @@ class SavedSearchController extends Controller
         $data = $request->validate(['name' => ['required', 'string', 'max:100'], 'alerts_enabled' => ['sometimes', 'boolean']]);
         $filters = JobSearchFilters::validate($request->all());
         if (!$filters) {
-            throw ValidationException::withMessages(['search' => 'Choose at least one filter before saving a search.']);
+            throw ValidationException::withMessages(['search' => __('Choose at least one filter before saving a search.')]);
         }
         DB::transaction(function () use ($request, $data, $filters) {
             $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
             abort_unless($user->hasVerifiedEmail(), 403);
             if (SavedSearch::where('user_id', $user->id)->count() >= 20) {
-                throw ValidationException::withMessages(['name' => 'You can save up to 20 searches.']);
+                throw ValidationException::withMessages(['name' => __('You can save up to 20 searches.')]);
             }
             $enabled = $request->boolean('alerts_enabled');
             $search = new SavedSearch;
@@ -40,7 +40,7 @@ class SavedSearchController extends Controller
             ])->saveOrFail();
         }, 3);
 
-        return to_route('saved-searches.index')->with('success', 'Search saved.');
+        return to_route('saved-searches.index')->with('success', __('Search saved.'));
     }
 
     public function update(Request $request, int $search)
@@ -54,7 +54,7 @@ class SavedSearchController extends Controller
             abort_unless($user->hasVerifiedEmail(), 403);
             $record = SavedSearch::where('user_id', $user->id)->whereKey($search)->lockForUpdate()->firstOrFail();
             if ($record->revision !== (int) $data['revision']) {
-                throw ValidationException::withMessages(['revision' => 'Search changed. Reload and try again.']);
+                throw ValidationException::withMessages(['revision' => __('Search changed. Reload and try again.')]);
             }
             $enabled = $request->boolean('alerts_enabled');
             if ($enabled !== $record->alerts_enabled) {
@@ -65,7 +65,7 @@ class SavedSearchController extends Controller
             $record->forceFill(['name' => $data['name'], 'alerts_enabled' => $enabled, 'revision' => $record->revision + 1])->saveOrFail();
         }, 3);
 
-        return to_route('saved-searches.index')->with('success', 'Search updated.');
+        return to_route('saved-searches.index')->with('success', __('Search updated.'));
     }
 
     public function destroy(Request $request, int $search)
@@ -76,6 +76,6 @@ class SavedSearchController extends Controller
             SavedSearch::where('user_id', $user->id)->whereKey($search)->lockForUpdate()->firstOrFail()->deleteOrFail();
         }, 3);
 
-        return to_route('saved-searches.index')->with('success', 'Search removed.');
+        return to_route('saved-searches.index')->with('success', __('Search removed.'));
     }
 }

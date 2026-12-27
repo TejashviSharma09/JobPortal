@@ -36,7 +36,7 @@ class JobApplicationController extends Controller
 
         // A recruiter may close the job immediately after commit. The
         // candidate's own history remains reachable regardless.
-        return redirect()->route('my-job-applications.index')->with('success', 'Thank you! Job application submitted.');
+        return redirect()->route('my-job-applications.index')->with('success', __('Thank you! Job application submitted.'));
     }
     
 }

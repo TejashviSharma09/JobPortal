@@ -38,12 +38,12 @@ class TransitionApplicationStatus
     {
         if (!in_array($target, ApplicationStatus::bulkTargets(), true)
             || count($expectedById) < 1 || count($expectedById) > 50) {
-            throw ValidationException::withMessages(['applications' => 'Select 1–50 applications and a supported bulk triage status.']);
+            throw ValidationException::withMessages(['applications' => __('Select 1–50 applications and a supported bulk triage status.')]);
         }
         foreach ($expectedById as $id => $expected) {
             if (!ctype_digit((string) $id) || (int) $id < 1 || (string) (int) $id !== (string) $id
                 || !($expected instanceof ApplicationStatus)) {
-                throw ValidationException::withMessages(['applications' => 'Invalid application selection.']);
+                throw ValidationException::withMessages(['applications' => __('Invalid application selection.')]);
             }
         }
 
@@ -56,7 +56,7 @@ class TransitionApplicationStatus
 
             // IDs from any other job/company are rejected without revealing records.
             if ($applications->count() !== count($expectedById)) {
-                throw ValidationException::withMessages(['applications' => 'Some selected applications do not belong to this job.']);
+                throw ValidationException::withMessages(['applications' => __('Some selected applications do not belong to this job.')]);
             }
             foreach ($applications as $application) {
                 // Authorized job and locked company already checked; still exclude
@@ -75,19 +75,19 @@ class TransitionApplicationStatus
     private function validate(JobApplication $application, ApplicationStatus $expected, ApplicationStatus $target): void
     {
         if ($application->status !== $expected) {
-            throw ValidationException::withMessages(['status' => 'Application status changed. Reload the page and try again.']);
+            throw ValidationException::withMessages(['status' => __('Application status changed. Reload the page and try again.')]);
         }
         if ($target === ApplicationStatus::InterviewScheduled) {
-            throw ValidationException::withMessages(['status' => 'Schedule an appointment from the interview page.']);
+            throw ValidationException::withMessages(['status' => __('Schedule an appointment from the interview page.')]);
         }
         if ($target === ApplicationStatus::OfferExtended && (
             $application->interviews()->scheduled()->lockForUpdate()->first(['id'])
             || !$application->interviews()->where('status', InterviewStatus::Completed->value)->lockForUpdate()->first(['id'])
         )) {
-            throw ValidationException::withMessages(['status' => 'Complete an interview with feedback before extending an offer.']);
+            throw ValidationException::withMessages(['status' => __('Complete an interview with feedback before extending an offer.')]);
         }
         if (!in_array($target, $application->status->recruiterTransitions(), true)) {
-            throw ValidationException::withMessages(['status' => 'This status transition is not allowed.']);
+            throw ValidationException::withMessages(['status' => __('This status transition is not allowed.')]);
         }
     }
 
@@ -96,7 +96,7 @@ class TransitionApplicationStatus
     {
         if ($application->status !== ApplicationStatus::Shortlisted
             || !$application->interviews()->scheduled()->lockForUpdate()->first(['id'])) {
-            throw ValidationException::withMessages(['status' => 'A shortlisted application requires a scheduled interview.']);
+            throw ValidationException::withMessages(['status' => __('A shortlisted application requires a scheduled interview.')]);
         }
         $this->persist($actor, $job, $application, ApplicationStatus::InterviewScheduled);
     }
@@ -105,7 +105,7 @@ class TransitionApplicationStatus
     {
         if ($application->status !== ApplicationStatus::InterviewScheduled
             || $application->interviews()->scheduled()->lockForUpdate()->first(['id'])) {
-            throw ValidationException::withMessages(['status' => 'The active interview must be cancelled first.']);
+            throw ValidationException::withMessages(['status' => __('The active interview must be cancelled first.')]);
         }
         $this->persist($actor, $job, $application, ApplicationStatus::Shortlisted);
     }

@@ -29,19 +29,19 @@ class SubmitJobApplication
     {
         Gate::forUser($actor)->authorize('submitApplication', $job);
         if ($job->hasUserApplied($actor)) {
-            throw new DuplicateApplicationException('You have already applied for this job.');
+            throw new DuplicateApplicationException(__('You have already applied for this job.'));
         }
 
         $resume = null;
         if (!empty($data['resume_id'])) {
             $resume = $actor->resumes()->whereKey($data['resume_id'])->first();
             if (!$resume || !$this->resumes->available($resume, $actor)) {
-                throw ValidationException::withMessages(['resume_id' => 'Select an available resume belonging to your account.']);
+                throw ValidationException::withMessages(['resume_id' => __('Select an available resume belonging to your account.')]);
             }
             $path = $this->cvs->snapshot($resume->path, $job->id);
         } else {
             if (!$file) {
-                throw ValidationException::withMessages(['cv' => 'A CV is required.']);
+                throw ValidationException::withMessages(['cv' => __('A CV is required.')]);
             }
             $path = $this->cvs->upload($file, $job->id);
         }
@@ -54,11 +54,11 @@ class SubmitJobApplication
                 $actor = User::findOrFail($actor->id);
                 Gate::forUser($actor)->authorize('submitApplication', $job);
                 if ($job->hasUserApplied($actor)) {
-                    throw new DuplicateApplicationException('You have already applied for this job.');
+                    throw new DuplicateApplicationException(__('You have already applied for this job.'));
                 }
                 if ($resume && !$actor->resumes()->whereKey($resume->id)
                     ->where('resumes.disk', 'private')->where('resumes.path', $resume->path)->exists()) {
-                    throw ValidationException::withMessages(['resume_id' => 'The saved resume is no longer available.']);
+                    throw ValidationException::withMessages(['resume_id' => __('The saved resume is no longer available.')]);
                 }
 
                 $application = $job->jobApplications()->make(['expected_salary' => $data['expected_salary']]);
@@ -97,7 +97,7 @@ class SubmitJobApplication
             $this->cvs->cleanUp($path);
             // Only classify the conflict as a duplicate if the pair exists.
             if ($job->jobApplications()->useWritePdo()->where('user_id', $actor->id)->exists()) {
-                throw new DuplicateApplicationException('You have already applied for this job.', 0, $exception);
+                throw new DuplicateApplicationException(__('You have already applied for this job.'), 0, $exception);
             }
             throw $exception;
         } catch (Throwable $exception) {

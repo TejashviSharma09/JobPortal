@@ -1,27 +1,27 @@
 <x-layout>
-    <h1 class="my-12 text-center text-3xl font-medium">Create your account</h1>
+    <h1 class="my-12 text-center text-3xl font-medium">{{ __('Create your account') }}</h1>
     <x-card class="p-8">
         <form method="POST" action="{{ route('register.store') }}" class="space-y-5">
             @csrf
             <div>
-                <x-label for="name" :required="true">Full name</x-label>
+                <x-label for="name" :required="true">{{ __('Full name') }}</x-label>
                 <x-text-input name="name" />
             </div>
             <div>
-                <x-label for="email" :required="true">Email</x-label>
+                <x-label for="email" :required="true">{{ __('Email') }}</x-label>
                 <x-text-input name="email" type="email" />
             </div>
             <div>
-                <x-label for="password" :required="true">Password</x-label>
+                <x-label for="password" :required="true">{{ __('Password') }}</x-label>
                 <x-text-input name="password" type="password" />
-                <p class="mt-1 text-xs">Use at least 12 characters (maximum 72 bytes).</p>
+                <p class="mt-1 text-xs">{{ __('Use at least 12 characters (maximum 72 bytes).') }}</p>
             </div>
             <div>
-                <x-label for="password_confirmation" :required="true">Confirm password</x-label>
+                <x-label for="password_confirmation" :required="true">{{ __('Confirm password') }}</x-label>
                 <x-text-input name="password_confirmation" type="password" />
             </div>
-            <x-button class="w-full">Register</x-button>
+            <x-button class="w-full">{{ __('Register') }}</x-button>
         </form>
-        <p class="mt-5 text-sm">Already registered? <a class="text-indigo-600 underline" href="{{ route('auth.create') }}">Sign in</a></p>
+        <p class="mt-5 text-sm">{{ __('Already registered?') }} <a class="text-indigo-600 underline" href="{{ route('auth.create') }}">{{ __('Sign in') }}</a></p>
     </x-card>
 </x-layout>

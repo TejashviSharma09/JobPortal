@@ -39,7 +39,7 @@ class ResumeController extends Controller
                 }
                 // Bounded storage for the MVP; immutable records avoid breaking submitted CVs.
                 if ($profile->resumes()->count() >= 20) {
-                    throw ValidationException::withMessages(['resume' => 'You can save up to 20 resumes.']);
+                    throw ValidationException::withMessages(['resume' => __('You can save up to 20 resumes.')]);
                 }
 
                 $resume = $profile->resumes()->make();
@@ -55,7 +55,7 @@ class ResumeController extends Controller
             throw $exception;
         }
 
-        return redirect()->route('candidate-profile.edit')->with('success', 'Resume saved privately.');
+        return redirect()->route('candidate-profile.edit')->with('success', __('Resume saved privately.'));
     }
 
     public function show(Request $request, Resume $resume, ResumeStorageService $storage)

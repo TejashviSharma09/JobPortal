@@ -34,7 +34,7 @@ class SavedJobController extends Controller
             ], ['user_id', 'job_id'], ['updated_at']);
         });
 
-        return to_route('saved-jobs.index')->with('success', 'Job saved.');
+        return to_route('saved-jobs.index')->with('success', __('Job saved.'));
     }
 
     public function destroy(Request $request, int $jobId)
@@ -42,6 +42,6 @@ class SavedJobController extends Controller
         // Intentionally no Job binding: archived/unpublished jobs can be removed.
         $request->user()->savedJobs()->where('job_id', $jobId)->delete();
 
-        return to_route('saved-jobs.index')->with('success', 'Job removed from saved jobs.');
+        return to_route('saved-jobs.index')->with('success', __('Job removed from saved jobs.'));
     }
 }

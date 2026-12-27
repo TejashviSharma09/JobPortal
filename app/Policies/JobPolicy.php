@@ -60,11 +60,11 @@ class JobPolicy
         // approval by editing an already-published job.
         if (!in_array($job->status, [JobStatus::Draft, JobStatus::Rejected], true)
             && !($job->status === JobStatus::Published && $this->publish($user, $job))) {
-            return Response::deny('This job cannot be edited in its current lifecycle state.');
+            return Response::deny(__('This job cannot be edited in its current lifecycle state.'));
         }
 
         return $job->jobApplications()->exists()
-        ? Response::deny('Cannot edit jobs with active applications')
+        ? Response::deny(__('Cannot edit jobs with active applications'))
         : true;
     }
 

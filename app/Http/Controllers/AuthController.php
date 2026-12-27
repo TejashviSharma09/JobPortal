@@ -29,9 +29,9 @@ public function create()
             return redirect()->intended("/"); 
         } else {
             // return redirect()->back()
-            //     ->with("error", "Invalid credentials");
+            //     ->with("error", __("Invalid credentials"));
             return back()
-                ->withErrors(["email" => "Invalid credentials"])
+                ->withErrors(["email" => __("Invalid credentials")])
                 ->withInput($request->only("email"));
         }
 

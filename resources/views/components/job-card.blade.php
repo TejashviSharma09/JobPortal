@@ -9,20 +9,20 @@
         <div class="flex space-x-4">
             <div>
             @if($job->relationLoaded('employer') && $job->employer_id !== null && ($job->company_id === null || $job->employer?->company_id !== $job->company_id))
-                {{ $job->employer?->company_name ?? 'Company' }} (ownership under review)
+                {{ $job->employer?->company_name ?? __('Company') }} {{ __('(ownership under review)') }}
             @else
-                {{ $job->company?->name ?? 'Company under review' }}
+                {{ $job->company?->name ?? __('Company under review') }}
             @endif
             </div>
             <div>{{ $job->locationRecord?->display_name ?? $job->location }}</div>
             @if ($job->deleted_at) 
-                <span class="text-sm text-red-500">Deleted</span>
+                <span class="text-sm text-red-500">{{ __('Deleted') }}</span>
             @endif 
         </div>
         <div class="flex space-x-1">
             <x-tag>
                 <a href="{{ route("jobs.index", ["experience" => $job->experience->value]) }}">
-                    {{ Str::ucfirst($job->experience->value) }}
+                    {{ $job->experience->label() }}
                 </a>
             </x-tag>
             <x-tag>
@@ -33,7 +33,7 @@
         </div>
     </div>
     @if($job->work_arrangement || $job->employment_type)
-        <p class="mb-2 text-sm text-slate-600">{{ ucfirst($job->work_arrangement?->value ?? '') }} {{ str_replace('_', ' ', $job->employment_type?->value ?? '') }}</p>
+        <p class="mb-2 text-sm text-slate-600">{{ $job->work_arrangement?->label() }} {{ $job->employment_type?->label() }}</p>
     @endif
     <!-- <p>{{ nl2br($job->description) }}</p> -->
     

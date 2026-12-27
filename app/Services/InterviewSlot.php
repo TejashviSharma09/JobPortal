@@ -24,7 +24,7 @@ final readonly class InterviewSlot
         $local = DateTimeImmutable::createFromFormat('!Y-m-d\TH:iP', $input);
         if (!$local || $local->format('Y-m-d\TH:iP') !== $input
             || $local->setTimezone($zone)->format('Y-m-d\TH:iP') !== $input) {
-            throw ValidationException::withMessages(['starts_at' => 'Enter a valid local timestamp with the offset for the selected timezone.']);
+            throw ValidationException::withMessages(['starts_at' => __('Enter a valid local timestamp with the offset for the selected timezone.')]);
         }
         $start = CarbonImmutable::instance($local)->utc();
         $end = $start->addMinutes((int) $data['duration']);
@@ -37,7 +37,7 @@ final readonly class InterviewSlot
     public function validateFuture(): void
     {
         if ($this->start->lte(now()) || $this->start->gt(now()->addYear())) {
-            throw ValidationException::withMessages(['starts_at' => 'Choose a future start within the next year.']);
+            throw ValidationException::withMessages(['starts_at' => __('Choose a future start within the next year.')]);
         }
     }
 

@@ -43,7 +43,7 @@ class MyJobApplicationController extends Controller
         $this->authorize('withdraw', $myJobApplication);
         $action->execute($request->user(), $myJobApplication);
 
-        return redirect()->route('my-job-applications.index')->with('success', 'Application withdrawn.'); 
+        return redirect()->route('my-job-applications.index')->with('success', __('Application withdrawn.'));
     }
 
     // Compatibility with stale forms: no destructive deletion is possible.

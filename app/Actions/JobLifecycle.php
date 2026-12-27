@@ -26,7 +26,7 @@ class JobLifecycle
             $job = $this->lockTenantJob($job);
             Gate::forUser(User::query()->lockForUpdate()->findOrFail($actor->id))->authorize('submitForApproval', $job);
             if (!in_array($job->status, [JobStatus::Draft, JobStatus::Rejected], true)) {
-                $this->invalid('Only draft or rejected jobs can be submitted for approval.');
+                $this->invalid(__('Only draft or rejected jobs can be submitted for approval.'));
             }
             $this->clearReview($job);
             $job->status = JobStatus::PendingApproval;
@@ -54,14 +54,14 @@ class JobLifecycle
             $now = now();
 
             if (!in_array($job->status, [JobStatus::Draft, JobStatus::PendingApproval], true)) {
-                $this->invalid('Only draft or pending approval jobs can be published.');
+                $this->invalid(__('Only draft or pending approval jobs can be published.'));
             }
             $this->checkReviewVersion($job, $reviewVersion);
             if ($scheduledAt && $scheduledAt->lte($now)) {
-                throw ValidationException::withMessages(['scheduled_publish_at' => 'Publication must be scheduled in the future.']);
+                throw ValidationException::withMessages(['scheduled_publish_at' => __('Publication must be scheduled in the future.')]);
             }
             if ($expiresAt && $expiresAt->lte($scheduledAt ?? $now)) {
-                throw ValidationException::withMessages(['expires_at' => 'Expiry must be after publication.']);
+                throw ValidationException::withMessages(['expires_at' => __('Expiry must be after publication.')]);
             }
 
             $job->reviewed_by = $actor->id;
@@ -90,12 +90,12 @@ class JobLifecycle
             $job = $this->lockTenantJob($job);
             Gate::forUser(User::query()->lockForUpdate()->findOrFail($actor->id))->authorize('publish', $job);
             if ($job->status !== JobStatus::PendingApproval) {
-                $this->invalid('Only pending jobs can be rejected.');
+                $this->invalid(__('Only pending jobs can be rejected.'));
             }
             $this->checkReviewVersion($job, $reviewVersion);
             $reason = trim($reason);
             if ($reason === '' || Str::length($reason) > 500) {
-                throw ValidationException::withMessages(['reason' => 'Provide a rejection reason of up to 500 characters.']);
+                throw ValidationException::withMessages(['reason' => __('Provide a rejection reason of up to 500 characters.')]);
             }
             $job->status = JobStatus::Rejected;
             $job->reviewed_by = $actor->id;
@@ -116,12 +116,12 @@ class JobLifecycle
             Gate::forUser($actor)->authorize('submitForApproval', $job);
             if (!in_array($job->status, [JobStatus::PendingApproval, JobStatus::Scheduled], true)
                 || $job->status->value !== $expectedStatus) {
-                $this->invalid('The job is no longer in the expected review or scheduled state.');
+                $this->invalid(__('The job is no longer in the expected review or scheduled state.'));
             }
             if ($job->status === JobStatus::Scheduled) {
                 Gate::forUser($actor)->authorize('publish', $job);
                 if ($job->effectiveStatus() !== JobStatus::Scheduled) {
-                    $this->invalid('The scheduled job has already expired.');
+                    $this->invalid(__('The scheduled job has already expired.'));
                 }
             }
             $this->checkReviewVersion($job, $reviewVersion);
@@ -188,7 +188,7 @@ class JobLifecycle
             $now = now();
 
             if ($job->effectiveStatus($now) !== JobStatus::Published) {
-                $this->invalid('Only active published jobs can be closed.');
+                $this->invalid(__('Only active published jobs can be closed.'));
             }
 
             $job->status = JobStatus::Closed;
@@ -275,10 +275,10 @@ class JobLifecycle
         // name its specific submission; stale forms cannot approve a new draft.
         if (in_array($job->status, [JobStatus::PendingApproval, JobStatus::Scheduled], true)
             && (!$version || !$job->review_version || !hash_equals($job->review_version, $version))) {
-            $this->invalid('This review is stale. Reload the job and review the current submission.');
+            $this->invalid(__('This review is stale. Reload the job and review the current submission.'));
         }
         if ($job->status === JobStatus::Draft && $version !== null) {
-            $this->invalid('This review is no longer pending.');
+            $this->invalid(__('This review is no longer pending.'));
         }
     }
 

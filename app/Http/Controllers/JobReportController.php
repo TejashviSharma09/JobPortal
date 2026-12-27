@@ -14,6 +14,6 @@ class JobReportController extends Controller
     {
         $data = $request->validate(['reason' => ['required', Rule::in(JobReport::REASONS)], 'details' => ['nullable', 'string', 'max:1000']]);
         $action->report($request->user(), $job, $data['reason'], $data['details'] ?? null);
-        return to_route('jobs.show', $job)->with('success', 'Report submitted for platform review.');
+        return to_route('jobs.show', $job)->with('success', __('Report submitted for platform review.'));
     }
 }

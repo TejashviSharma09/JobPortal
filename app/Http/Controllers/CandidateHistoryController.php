@@ -24,14 +24,14 @@ class CandidateHistoryController extends Controller
 
             $entries = $this->entries($profile, $kind);
             if ($entries->count() >= 20) {
-                throw ValidationException::withMessages(['history' => 'You can save up to 20 entries per section.']);
+                throw ValidationException::withMessages(['history' => __('You can save up to 20 entries per section.')]);
             }
             if (!$entries->make($request->validated())->saveOrFail()) {
                 throw new RuntimeException('Candidate history could not be saved.');
             }
         });
 
-        return to_route('candidate-profile.edit')->with('success', 'History entry added.');
+        return to_route('candidate-profile.edit')->with('success', __('History entry added.'));
     }
 
     public function update(CandidateHistoryRequest $request, string $kind, int $entry)
@@ -44,7 +44,7 @@ class CandidateHistoryController extends Controller
             }
         });
 
-        return to_route('candidate-profile.edit')->with('success', 'History entry updated.');
+        return to_route('candidate-profile.edit')->with('success', __('History entry updated.'));
     }
 
     public function destroy(Request $request, string $kind, int $entry)
@@ -56,7 +56,7 @@ class CandidateHistoryController extends Controller
             }
         });
 
-        return to_route('candidate-profile.edit')->with('success', 'History entry removed.');
+        return to_route('candidate-profile.edit')->with('success', __('History entry removed.'));
     }
 
     private function lockedActor(Request $request): User

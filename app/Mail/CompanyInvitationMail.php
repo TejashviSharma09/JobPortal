@@ -10,7 +10,7 @@ class CompanyInvitationMail extends Mailable
 {
     public function envelope(): Envelope
     {
-        return new Envelope(subject: 'You have a JobPortal company invitation');
+        return new Envelope(subject: __('You have a JobPortal company invitation'));
     }
 
     public function content(): Content

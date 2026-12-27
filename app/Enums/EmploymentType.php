@@ -8,4 +8,8 @@ enum EmploymentType: string
     case PartTime = 'part_time';
     case Contract = 'contract';
     case Internship = 'internship';
+    public function label(): string
+    {
+        return __(ucfirst(str_replace('_', ' ', $this->value)));
+    }
 }

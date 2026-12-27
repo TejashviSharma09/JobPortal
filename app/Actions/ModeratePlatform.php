@@ -23,10 +23,10 @@ class ModeratePlatform
             $actor = User::query()->lockForUpdate()->findOrFail($actor->id);
             abort_unless($actor->hasVerifiedEmail() && Job::publiclyVisible()->whereKey($job->id)->exists(), 404);
             if (!in_array($reason, JobReport::REASONS, true)) {
-                $this->invalid('Choose a valid report reason.');
+                $this->invalid(__('Choose a valid report reason.'));
             }
             if (JobReport::where('job_id', $job->id)->where('reporter_id', $actor->id)->exists()) {
-                $this->invalid('You have already reported this job.');
+                $this->invalid(__('You have already reported this job.'));
             }
             $report = JobReport::forceCreate([
                 'job_id' => $job->id, 'reporter_id' => $actor->id, 'reason' => $reason,
@@ -42,7 +42,7 @@ class ModeratePlatform
             $company = Company::query()->lockForUpdate()->findOrFail($source->id);
             $actor = $this->operator($actor);
             if ($company->verification_revision !== $revision || ($company->verified_at !== null) === $verified) {
-                $this->invalid('Verification state changed. Reload the company.');
+                $this->invalid(__('Verification state changed. Reload the company.'));
             }
             $this->save($company->forceFill([
                 'verified_at' => $verified ? now() : null, 'verified_by' => $verified ? $actor->id : null,
@@ -58,7 +58,7 @@ class ModeratePlatform
             $job = $this->lockJob($source);
             $actor = $this->operator($actor);
             if ($job->moderation_revision !== $revision || ($job->moderation_blocked_at !== null) === $blocked) {
-                $this->invalid('Moderation state changed. Reload the job.');
+                $this->invalid(__('Moderation state changed. Reload the job.'));
             }
             $this->save($job->forceFill([
                 'moderation_blocked_at' => $blocked ? now() : null, 'moderated_by' => $actor->id,
@@ -79,7 +79,7 @@ class ModeratePlatform
             $actor = $this->operator($actor);
             $report = JobReport::where('job_id', $job->id)->lockForUpdate()->findOrFail($source->id);
             if ($report->status !== 'open' || !in_array($status, ['resolved', 'dismissed'], true)) {
-                $this->invalid('This report has already been decided.');
+                $this->invalid(__('This report has already been decided.'));
             }
             $this->save($report->forceFill([
                 'status' => $status, 'resolved_at' => now(), 'resolved_by' => $actor->id, 'resolution' => $resolution,

@@ -56,7 +56,7 @@ class InterviewController extends Controller
         $check = $request->boolean('check_only');
         $action->schedule($request->user(), $jobApplication, InterviewSlot::from($request->validated()), $check);
 
-        return $this->result($request, $jobApplication, $check, 'Interview scheduled.');
+        return $this->result($request, $jobApplication, $check, __('Interview scheduled.'));
     }
 
     public function update(InterviewSlotRequest $request, JobApplication $jobApplication, int $interview, ManageInterview $action)
@@ -64,27 +64,27 @@ class InterviewController extends Controller
         $check = $request->boolean('check_only');
         $action->reschedule($request->user(), $jobApplication, $interview, (int) $request->validated('revision'), InterviewSlot::from($request->validated()), $check);
 
-        return $this->result($request, $jobApplication, $check, 'Interview rescheduled.');
+        return $this->result($request, $jobApplication, $check, __('Interview rescheduled.'));
     }
 
     public function cancel(InterviewOutcomeRequest $request, JobApplication $jobApplication, int $interview, ManageInterview $action)
     {
         $action->cancel($request->user(), $jobApplication, $interview, (int) $request->validated('revision'), $request->validated('reason'));
 
-        return to_route('interviews.show', $jobApplication)->with('success', 'Interview cancelled.');
+        return to_route('interviews.show', $jobApplication)->with('success', __('Interview cancelled.'));
     }
 
     public function complete(InterviewOutcomeRequest $request, JobApplication $jobApplication, int $interview, ManageInterview $action)
     {
         $action->complete($request->user(), $jobApplication, $interview, (int) $request->validated('revision'), (int) $request->validated('rating'), $request->validated('feedback'));
 
-        return to_route('interviews.show', $jobApplication)->with('success', 'Interview feedback recorded.');
+        return to_route('interviews.show', $jobApplication)->with('success', __('Interview feedback recorded.'));
     }
 
     private function result(Request $request, JobApplication $application, bool $check, string $message)
     {
         if ($check) {
-            $message = 'Both participants are available in JobPortal for this slot. Availability is checked again when booking.';
+            $message = __('Both participants are available in JobPortal for this slot. Availability is checked again when booking.');
             return $request->expectsJson() ? response()->json(['available' => true, 'message' => $message])
                 : to_route('interviews.show', $application)->withInput($request->except('check_only'))->with('success', $message);
         }

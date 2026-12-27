@@ -66,20 +66,20 @@ class PlatformModerationController extends Controller
     {
         $data = $request->validate(['verified' => ['required', 'boolean'], 'revision' => ['required', 'integer', 'between:1,4294967294']]);
         $action->verify($request->user(), $company, $request->boolean('verified'), (int) $data['revision']);
-        return to_route('platform-admin.companies')->with('success', 'Company verification updated.');
+        return to_route('platform-admin.companies')->with('success', __('Company verification updated.'));
     }
 
     public function hold(Request $request, Job $job, ModeratePlatform $action)
     {
         $data = $request->validate(['blocked' => ['required', 'boolean'], 'revision' => ['required', 'integer', 'between:1,4294967294'], 'reason' => ['required', 'string', 'max:500']]);
         $action->hold($request->user(), $job, $request->boolean('blocked'), (int) $data['revision'], $data['reason']);
-        return to_route('platform-admin.job', $job)->with('success', 'Job moderation updated.');
+        return to_route('platform-admin.job', $job)->with('success', __('Job moderation updated.'));
     }
 
     public function resolve(Request $request, JobReport $report, ModeratePlatform $action)
     {
         $data = $request->validate(['status' => ['required', Rule::in(['resolved', 'dismissed'])], 'resolution' => ['required', 'string', 'max:500']]);
         $action->resolve($request->user(), $report, $data['status'], $data['resolution']);
-        return to_route('platform-admin.job', $report->job_id)->with('success', 'Report decided.');
+        return to_route('platform-admin.job', $report->job_id)->with('success', __('Report decided.'));
     }
 }

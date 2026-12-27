@@ -71,27 +71,27 @@
                 :href="route('profile.edit')"
                 :active="request()->routeIs('profile.*')"
             >
-                My Profile
+                {{ __('My Profile') }}
             </x-dropdown-link>
 
             @if($user->hasVerifiedEmail())
                 <x-dropdown-link :href="route('candidate-profile.edit')" :active="request()->routeIs('candidate-profile.*')">
-                    Candidate profile &amp; resumes
+                    {{ __('Candidate profile & resumes') }}
                 </x-dropdown-link>
                 <x-dropdown-link :href="route('my-company-invitations.index')" :active="request()->routeIs('my-company-invitations.*')">
-                    Company Invitations
+                    {{ __('Company Invitations') }}
                 </x-dropdown-link>
                 <x-dropdown-link :href="route('interviews.index')" :active="request()->routeIs('interviews.*')">
-                    My Interviews
+                    {{ __('My Interviews') }}
                 </x-dropdown-link>
                 <x-dropdown-link :href="route('recommendations.index')" :active="request()->routeIs('recommendations.*')">
-                    Recommended Jobs
+                    {{ __('Recommended Jobs') }}
                 </x-dropdown-link>
                 <x-dropdown-link :href="route('saved-searches.index')" :active="request()->routeIs('saved-searches.*')">
-                    Saved Searches
+                    {{ __('Saved Searches') }}
                 </x-dropdown-link>
                 <x-dropdown-link :href="route('saved-jobs.index')" :active="request()->routeIs('saved-jobs.*')">
-                    Saved Jobs
+                    {{ __('Saved Jobs') }}
                 </x-dropdown-link>
             @endif
 
@@ -99,14 +99,14 @@
                 :href="route('my-job-applications.index')"
                 :active="request()->routeIs('my-job-applications.*')"
             >
-                My Applications
+                {{ __('My Applications') }}
             </x-dropdown-link>
 
             <x-dropdown-link
                 :href="route('employer-job-post.index')"
                 :active="request()->routeIs('employer-job-post.*')"
             >
-                My Job Postings
+                {{ __('My Job Postings') }}
             </x-dropdown-link>
 
         </div>
@@ -114,7 +114,7 @@
         @can('access-platform-admin')
             <div class="border-t border-slate-200 py-1">
                 <x-dropdown-link :href="route('platform-admin.index')" :active="request()->routeIs('platform-admin.*')">
-                    Platform administration
+                    {{ __('Platform administration') }}
                 </x-dropdown-link>
             </div>
         @endcan
@@ -134,7 +134,7 @@
                            text-sm text-red-600
                            hover:bg-red-50"
                 >
-                    Logout
+                    {{ __('Logout') }}
                 </button>
             </form>
         </div>

@@ -26,10 +26,10 @@ class ManageInterview
     {
         $this->withApplication($actor, $application, function ($job, $application, $actor, $users) use ($slot, $checkOnly) {
             if (!in_array($application->status, [ApplicationStatus::Shortlisted, ApplicationStatus::InterviewScheduled], true)) {
-                $this->invalid('Only shortlisted or interviewing applications can have an interview scheduled.');
+                $this->invalid(__('Only shortlisted or interviewing applications can have an interview scheduled.'));
             }
             if ($application->interviews()->scheduled()->lockForUpdate()->first(['id'])) {
-                $this->invalid('An interview is already scheduled. Reschedule or cancel it first.');
+                $this->invalid(__('An interview is already scheduled. Reschedule or cancel it first.'));
             }
             $candidate = $users->get($application->user_id);
             $this->checkSlot($slot, $candidate, $actor);
@@ -78,7 +78,7 @@ class ManageInterview
             $interview = $this->activeInterview($application, $id, $revision);
             abort_unless((int) $interview->interviewer_id === (int) $actor->id, 403);
             if ($interview->ends_at->gt(now())) {
-                $this->invalid('Feedback can be submitted after the interview ends.');
+                $this->invalid(__('Feedback can be submitted after the interview ends.'));
             }
             InterviewRecords::write($interview, $actor, 'completed', [
                 'status' => InterviewStatus::Completed, 'completed_at' => now(),
@@ -111,7 +111,7 @@ class ManageInterview
         $interview = $application->interviews()->whereKey($id)->lockForUpdate()->firstOrFail();
         if ($application->status !== ApplicationStatus::InterviewScheduled
             || $interview->status !== InterviewStatus::Scheduled || $interview->revision !== $revision) {
-            $this->invalid('The interview changed. Reload and try again.');
+            $this->invalid(__('The interview changed. Reload and try again.'));
         }
 
         return $interview;
@@ -121,7 +121,7 @@ class ManageInterview
     {
         $slot->validateFuture();
         if (!$candidate->hasVerifiedEmail() || !$interviewer->hasVerifiedEmail()) {
-            $this->invalid('Both participants must have verified accounts.');
+            $this->invalid(__('Both participants must have verified accounts.'));
         }
         $ids = [$candidate->id, $interviewer->id];
         // Half-open intervals: adjacent appointments are allowed. Current locking
@@ -133,7 +133,7 @@ class ManageInterview
             ->orderBy('id')->lockForUpdate()->first(['id']);
         if ($busy) {
             // No disclosure of another candidate's or tenant's schedule.
-            $this->invalid('A participant is unavailable for this time. Choose another slot.');
+            $this->invalid(__('A participant is unavailable for this time. Choose another slot.'));
         }
     }
 

@@ -17,9 +17,9 @@ class NewPassword implements ValidationRule
     {
         // Bcrypt accepts at most 72 bytes; reject rather than silently truncate.
         if (is_string($value) && strlen($value) > 72) {
-            $fail('The password must not exceed 72 bytes.');
+            $fail(__('The password must not exceed 72 bytes.'));
         } elseif (is_string($value) && str_contains($value, "\0")) {
-            $fail('The password contains an invalid character.');
+            $fail(__('The password contains an invalid character.'));
         }
     }
 }

@@ -8,6 +8,6 @@ class ApplicationConfirmationMail extends Mailable
 {
     public function build(): self
     {
-        return $this->subject('Application received')->text('mail.application-confirmation');
+        return $this->subject(__('Application received'))->text('mail.application-confirmation');
     }
 }

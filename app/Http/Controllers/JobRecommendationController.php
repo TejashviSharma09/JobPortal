@@ -26,7 +26,7 @@ class JobRecommendationController extends Controller
             abort_unless($user->hasVerifiedEmail(), 403);
             $profile = $user->candidateProfile()->lockForUpdate()->first();
             if (!$profile || ($request->boolean('enabled') && !$profile->skills()->exists())) {
-                throw ValidationException::withMessages(['enabled' => 'Create a candidate profile and select skills first.']);
+                throw ValidationException::withMessages(['enabled' => __('Create a candidate profile and select skills first.')]);
             }
             $enabled = $request->boolean('enabled');
             if ($profile->recommendations_enabled !== $enabled) {
@@ -36,6 +36,6 @@ class JobRecommendationController extends Controller
             }
         }, 3);
 
-        return to_route('recommendations.index')->with('success', 'Recommendation preference saved.');
+        return to_route('recommendations.index')->with('success', __('Recommendation preference saved.'));
     }
 }

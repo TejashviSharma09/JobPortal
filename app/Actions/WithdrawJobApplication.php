@@ -28,7 +28,7 @@ class WithdrawJobApplication
                 return; // repeat request is idempotent, no extra history
             }
             if (!$application->status->canWithdraw()) {
-                throw ValidationException::withMessages(['status' => 'This application can no longer be withdrawn.']);
+                throw ValidationException::withMessages(['status' => __('This application can no longer be withdrawn.')]);
             }
 
             InterviewRecords::cancelActive($application, $actor, 'Application withdrawn.');

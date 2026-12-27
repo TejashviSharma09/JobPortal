@@ -2,7 +2,7 @@
 @if($url)
     <img
         src="{{ $url }}"
-        alt="{{ $user->name }}'s avatar"
+        alt="{{ __('Profile picture of :name', ['name' => $user->name]) }}"
         {{ $attributes->class([
             $classes,
             'rounded-full object-cover'

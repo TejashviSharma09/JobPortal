@@ -1,3 +1,3 @@
-Your application was received.
+{{ __('Your application was received.') }}
 
-Sign in to JobPortal to view your application history.
+{{ __('Sign in to JobPortal to view your application history.') }}

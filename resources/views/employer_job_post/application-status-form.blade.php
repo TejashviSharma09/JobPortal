@@ -2,17 +2,17 @@
     @csrf
     @method('PATCH')
     <input type="hidden" name="expected_status" value="{{ $application->status->value }}">
-    <label class="text-sm">Change status
+    <label class="text-sm">{{ __('Change status') }}
         <select class="block rounded border p-2" name="status" required>
-            <option value="">Select next status</option>
+            <option value="">{{ __('Select next status') }}</option>
             @foreach($application->status->recruiterTransitions() as $next)
                 @continue($next === \App\Enums\ApplicationStatus::InterviewScheduled)
                 <option value="{{ $next->value }}">{{ $next->label() }}</option>
             @endforeach
         </select>
     </label>
-    <x-button>Update status</x-button>
+    <x-button>{{ __('Update status') }}</x-button>
     @if($application->status === \App\Enums\ApplicationStatus::Shortlisted || $application->status === \App\Enums\ApplicationStatus::InterviewScheduled)
-        <a class="w-full text-sm text-indigo-700 underline" href="{{ route('interviews.show', $application) }}">Schedule or manage interviews</a>
+        <a class="w-full text-sm text-indigo-700 underline" href="{{ route('interviews.show', $application) }}">{{ __('Schedule or manage interviews') }}</a>
     @endif
 </form>

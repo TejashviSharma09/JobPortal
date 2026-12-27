@@ -3,11 +3,11 @@
         <form action="{{ route('employer.store') }}" method="POST">
             @csrf 
             <div class="mb-4">
-                <x-label for="company_name" :required="true">Company Name</x-label>
+                <x-label for="company_name" :required="true">{{ __('Company Name') }}</x-label>
                 <x-text-input name="company_name" />
             </div>
 
-            <x-button class="w-full">Create</x-button>
+            <x-button class="w-full">{{ __('Create') }}</x-button>
         </form>
     </x-card>
 </x-layout>

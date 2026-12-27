@@ -47,7 +47,7 @@ class EmployerController extends Controller
         });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $company->id])
-            ->with('success', 'Your company was created.');
+            ->with('success', __('Your company was created.'));
     }
 
     

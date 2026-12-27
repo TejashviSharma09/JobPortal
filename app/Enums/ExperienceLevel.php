@@ -13,9 +13,14 @@ enum ExperienceLevel: string
         $options = [];
 
         foreach (self::cases() as $level) {
-            $options[ucfirst($level->value)] = $level->value;
+            $options[$level->label()] = $level->value;
         }
 
         return $options;
+    }
+
+    public function label(): string
+    {
+        return __(ucfirst(str_replace('_', ' ', $this->value)));
     }
 }

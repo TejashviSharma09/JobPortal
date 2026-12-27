@@ -12,16 +12,16 @@
             <form method="POST" action="{{ route('candidate-history.destroy', [$kind, $entry->id]) }}" class="mt-2">
                 @csrf
                 @method('DELETE')
-                <x-button class="text-red-700">Remove entry</x-button>
+                <x-button class="text-red-700">{{ __('Remove entry') }}</x-button>
             </form>
         </div>
     @empty
-        <p class="mb-3 text-sm text-slate-600">No entries yet.</p>
+        <p class="mb-3 text-sm text-slate-600">{{ __('No entries yet.') }}</p>
     @endforelse
     @if($entries->count() < 20)
-        <h3 class="mb-2 font-medium">Add entry</h3>
+        <h3 class="mb-2 font-medium">{{ __('Add entry') }}</h3>
         @include('candidate.history-form', ['entry' => null])
     @else
-        <p class="text-sm">You have reached the limit of 20 entries.</p>
+        <p class="text-sm">{{ __('You have reached the limit of 20 entries.') }}</p>
     @endif
 </x-card>

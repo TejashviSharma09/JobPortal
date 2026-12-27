@@ -21,4 +21,9 @@ enum MembershipRole: string
             array_filter(self::cases(), fn (self $role) => $role->canRecruit()),
         ));
     }
+
+    public function label(): string
+    {
+        return __(ucfirst(str_replace('_', ' ', $this->value)));
+    }
 }

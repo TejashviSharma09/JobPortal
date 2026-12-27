@@ -26,13 +26,13 @@ class ManageCompanyInvitations
             Gate::forUser($actor)->authorize('assignRole', [$company, $role]);
 
             if ($company->memberships()->whereHas('user', fn ($user) => $user->where('email', $email))->exists()) {
-                throw ValidationException::withMessages(['email' => 'This account already has a membership.']);
+                throw ValidationException::withMessages(['email' => __('This account already has a membership.')]);
             }
 
             $key = CompanyInvitation::emailKey($email);
             $previous = $company->invitations()->where('pending_key', $key)->lockForUpdate()->first();
             if ($previous?->isPending()) {
-                throw ValidationException::withMessages(['email' => 'A pending invitation already exists. Revoke it before issuing another.']);
+                throw ValidationException::withMessages(['email' => __('A pending invitation already exists. Revoke it before issuing another.')]);
             }
             if ($previous) {
                 $previous->pending_key = null;
@@ -40,7 +40,7 @@ class ManageCompanyInvitations
             }
 
             if ($company->invitations()->pending()->count() >= 100) {
-                throw ValidationException::withMessages(['email' => 'This company has reached the pending invitation limit.']);
+                throw ValidationException::withMessages(['email' => __('This company has reached the pending invitation limit.')]);
             }
 
             $invitation = $company->invitations()->make();
@@ -66,7 +66,7 @@ class ManageCompanyInvitations
             $invite = $company->invitations()->lockForUpdate()->findOrFail($id);
             Gate::forUser($actor)->authorize('assignRole', [$company, $invite->role]);
             if (!$invite->isPending()) {
-                throw ValidationException::withMessages(['invitation' => 'This invitation is no longer pending.']);
+                throw ValidationException::withMessages(['invitation' => __('This invitation is no longer pending.')]);
             }
 
             $invite->revoked_at = now();
@@ -92,7 +92,7 @@ class ManageCompanyInvitations
 
             abort_unless($recipient->hasVerifiedEmail() && hash_equals($invite->email, $recipient->email), 403);
             if (!$invite->isPending()) {
-                throw ValidationException::withMessages(['invitation' => 'This invitation is no longer pending.']);
+                throw ValidationException::withMessages(['invitation' => __('This invitation is no longer pending.')]);
             }
 
             // A suspended/demoted inviter cannot grant their old permissions.
@@ -100,7 +100,7 @@ class ManageCompanyInvitations
                 && Gate::forUser($inviter)->allows('assignRole', [$company, $invite->role]), 403);
 
             if ($company->memberships()->where('user_id', $recipient->id)->exists()) {
-                throw ValidationException::withMessages(['invitation' => 'You already have a membership. Contact the company administrator.']);
+                throw ValidationException::withMessages(['invitation' => __('You already have a membership. Contact the company administrator.')]);
             }
 
             $membership = $company->memberships()->make();

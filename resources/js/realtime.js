@@ -44,7 +44,9 @@ if (key && nodes.length) {
             const members = new Set();
             const render = () => {
                 node.hidden = false;
-                node.textContent = `${members.size} recruitment member(s) connected`;
+                const template = members.size === 1 ? node.dataset.presenceOne : node.dataset.presenceMany;
+                const number = new Intl.NumberFormat(document.documentElement.lang === 'hi' ? 'hi-IN' : 'en-US').format(members.size);
+                node.textContent = (template || ':count').replace(':count', number);
             };
             echo.join(`companies.${node.dataset.presence}.presence`)
                 .here(users => { members.clear(); users.forEach(user => members.add(user.id)); render(); })

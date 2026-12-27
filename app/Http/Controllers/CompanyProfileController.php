@@ -41,6 +41,6 @@ class CompanyProfileController extends Controller
             }
         });
 
-        return redirect()->route('company-profile.edit', $company)->with('success', 'Company profile updated.');
+        return redirect()->route('company-profile.edit', $company)->with('success', __('Company profile updated.'));
     }
 }

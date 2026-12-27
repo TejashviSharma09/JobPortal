@@ -17,7 +17,7 @@ class JobLifecycleController extends Controller
     {
         $job = $lifecycle->submit($request->user(), $job);
 
-        return $this->backToJobs($job, 'Job submitted for approval.');
+        return $this->backToJobs($job, __('Job submitted for approval.'));
     }
 
     public function publish(PublishJobRequest $request, Job $job, JobLifecycle $lifecycle)
@@ -31,28 +31,28 @@ class JobLifecycleController extends Controller
             $request->validated('review_version'),
         );
 
-        return $this->backToJobs($job, $schedule ? 'Job approved and scheduled.' : 'Job published.');
+        return $this->backToJobs($job, $schedule ? __('Job approved and scheduled.') : __('Job published.'));
     }
 
     public function reject(RejectJobRequest $request, Job $job, JobLifecycle $lifecycle)
     {
         $job = $lifecycle->reject($request->user(), $job, $request->validated('reason'), $request->validated('review_version'));
 
-        return $this->backToJobs($job, 'Job rejected. It can be edited and resubmitted.');
+        return $this->backToJobs($job, __('Job rejected. It can be edited and resubmitted.'));
     }
 
     public function cancel(CancelJobReviewRequest $request, Job $job, JobLifecycle $lifecycle)
     {
         $job = $lifecycle->cancelReview($request->user(), $job, $request->validated('expected_status'), $request->validated('review_version'));
 
-        return $this->backToJobs($job, 'Job returned to draft.');
+        return $this->backToJobs($job, __('Job returned to draft.'));
     }
 
     public function duplicate(Request $request, Job $job, DuplicateJob $action)
     {
         $copy = $action->execute($request->user(), $job);
 
-        return to_route('employer-job-post.edit', $copy)->with('success', 'Draft copy created.');
+        return to_route('employer-job-post.edit', $copy)->with('success', __('Draft copy created.'));
     }
 
     public function preview(Job $job)
@@ -67,7 +67,7 @@ class JobLifecycleController extends Controller
     {
         $job = $lifecycle->close($request->user(), $job);
 
-        return $this->backToJobs($job, 'Job closed.');
+        return $this->backToJobs($job, __('Job closed.'));
     }
 
     private function backToJobs(Job $job, string $message)
