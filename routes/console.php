@@ -14,6 +14,7 @@ Artisan::command('inspire', function () {
 Schedule::useCache(config('recruitment.coordination_store'));
 
 if (config('recruitment.scheduler_enabled')) {
+    Schedule::command('interviews:dispatch-reminders')->everyMinute()->onOneServer()->withoutOverlapping(10);
     Schedule::command('jobs:publish-due')->everyMinute()->onOneServer()->withoutOverlapping(10);
     Schedule::command('jobs:expire')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10);
     Schedule::command('jobs:dispatch-digests')->dailyAt('08:00')->timezone('UTC')->onOneServer()->withoutOverlapping(60);

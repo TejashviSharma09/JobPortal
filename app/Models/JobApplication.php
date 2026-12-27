@@ -21,7 +21,7 @@ class JobApplication extends Model
 
     protected $attributes = ['status' => 'applied'];
 
-    protected $hidden = ['cv_path', 'recruiterNotes', 'recruiter_notes', 'evaluations'];
+    protected $hidden = ['cv_path', 'recruiterNotes', 'recruiter_notes', 'evaluations', 'interviews'];
 
     protected function casts(): array
     {
@@ -50,6 +50,11 @@ class JobApplication extends Model
         return number_format($this->expected_salary).' (legacy units unspecified)';
     }
     
+    public function interviews(): HasMany
+    {
+        return $this->hasMany(Interview::class);
+    }
+
     public function recruiterNotes(): HasMany
     {
         return $this->hasMany(ApplicationNote::class);

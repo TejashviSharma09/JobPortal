@@ -3,6 +3,8 @@
 namespace App\Actions;
 
 use App\Enums\ApplicationStatus;
+use App\Enums\InterviewStatus;
+use App\Services\InterviewRecords;
 use App\Events\ApplicationStatusChanged;
 use App\Events\CommittedEvents;
 use App\Models\Job;
@@ -75,13 +77,44 @@ class TransitionApplicationStatus
         if ($application->status !== $expected) {
             throw ValidationException::withMessages(['status' => 'Application status changed. Reload the page and try again.']);
         }
+        if ($target === ApplicationStatus::InterviewScheduled) {
+            throw ValidationException::withMessages(['status' => 'Schedule an appointment from the interview page.']);
+        }
+        if ($target === ApplicationStatus::OfferExtended && (
+            $application->interviews()->scheduled()->lockForUpdate()->first(['id'])
+            || !$application->interviews()->where('status', InterviewStatus::Completed->value)->lockForUpdate()->first(['id'])
+        )) {
+            throw ValidationException::withMessages(['status' => 'Complete an interview with feedback before extending an offer.']);
+        }
         if (!in_array($target, $application->status->recruiterTransitions(), true)) {
             throw ValidationException::withMessages(['status' => 'This status transition is not allowed.']);
         }
     }
 
+    // Only called by ManageInterview with the job/application locks held.
+    public function markInterviewScheduled(User $actor, Job $job, JobApplication $application): void
+    {
+        if ($application->status !== ApplicationStatus::Shortlisted
+            || !$application->interviews()->scheduled()->lockForUpdate()->first(['id'])) {
+            throw ValidationException::withMessages(['status' => 'A shortlisted application requires a scheduled interview.']);
+        }
+        $this->persist($actor, $job, $application, ApplicationStatus::InterviewScheduled);
+    }
+
+    public function markInterviewCancelled(User $actor, Job $job, JobApplication $application): void
+    {
+        if ($application->status !== ApplicationStatus::InterviewScheduled
+            || $application->interviews()->scheduled()->lockForUpdate()->first(['id'])) {
+            throw ValidationException::withMessages(['status' => 'The active interview must be cancelled first.']);
+        }
+        $this->persist($actor, $job, $application, ApplicationStatus::Shortlisted);
+    }
+
     private function persist(User $actor, Job $job, JobApplication $application, ApplicationStatus $target): void
     {
+        if ($target === ApplicationStatus::Rejected) {
+            InterviewRecords::cancelActive($application, $actor, 'Application rejected.');
+        }
         $previous = $application->status;
         $application->status = $target;
         if (!$application->saveOrFail()) {

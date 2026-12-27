@@ -74,8 +74,19 @@ class CompleteAtsTest extends TestCase
         $this->transition($application, 'applied', 'rejected')->assertUnprocessable();
         $this->transition($application, 'under_review', 'shortlisted')->assertRedirect();
         $this->transition($application, 'shortlisted', 'offer_extended')->assertUnprocessable();
-        $this->get(route('employer-job-post.applications', $job))->assertOk()->assertSee('Interview scheduled (manual)');
-        $this->transition($application, 'shortlisted', 'interview_scheduled')->assertRedirect();
+        $this->get(route('employer-job-post.applications', $job))->assertOk()->assertSee('Schedule or manage interviews');
+        $this->transition($application, 'shortlisted', 'interview_scheduled')->assertUnprocessable();
+        $this->travelTo(\Carbon\CarbonImmutable::parse('2027-01-01 09:00:00', 'UTC'));
+        $this->post(route('interviews.store', $application), [
+            'starts_at' => '2027-01-01T10:00+00:00', 'timezone' => 'UTC',
+            'duration' => 30, 'location' => 'Meeting room',
+        ])->assertRedirect();
+        $interview = $application->interviews()->sole();
+        $this->transition($application, 'interview_scheduled', 'offer_extended')->assertUnprocessable();
+        $this->travel(2)->hours();
+        $this->patch(route('interviews.complete', [$application, $interview->id]), [
+            'revision' => 1, 'rating' => 4, 'feedback' => 'Strong role-specific evidence.',
+        ])->assertRedirect();
         $this->transition($application, 'interview_scheduled', 'offer_extended')->assertRedirect();
         $this->transition($application, 'offer_extended', 'hired')->assertRedirect();
         $this->transition($application, 'hired', 'rejected')->assertUnprocessable();

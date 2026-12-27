@@ -22,6 +22,7 @@ use App\Http\Controllers\EmployerJobPostController;
 use App\Http\Controllers\JobApplicationController;
 use App\Http\Controllers\ApplicationStatusController;
 use App\Http\Controllers\ApplicationReviewController;
+use App\Http\Controllers\InterviewController;
 use App\Http\Controllers\JobController;
 use App\Http\Controllers\JobLifecycleController;
 use App\Http\Controllers\MyJobApplicationController;
@@ -122,6 +123,16 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             ->name('my-job-applications.withdraw');
 
         Route::resource("employer", EmployerController::class)->only("create", "store"); 
+        Route::get('my-interviews', [InterviewController::class, 'index'])->name('interviews.index');
+        Route::get('job-applications/{jobApplication}/interviews', [InterviewController::class, 'show'])->name('interviews.show');
+        Route::post('job-applications/{jobApplication}/interviews', [InterviewController::class, 'store'])
+            ->middleware('throttle:30,1')->name('interviews.store');
+        Route::patch('job-applications/{jobApplication}/interviews/{interview}', [InterviewController::class, 'update'])
+            ->whereNumber('interview')->middleware('throttle:30,1')->name('interviews.update');
+        Route::patch('job-applications/{jobApplication}/interviews/{interview}/cancel', [InterviewController::class, 'cancel'])
+            ->whereNumber('interview')->middleware('throttle:30,1')->name('interviews.cancel');
+        Route::patch('job-applications/{jobApplication}/interviews/{interview}/complete', [InterviewController::class, 'complete'])
+            ->whereNumber('interview')->middleware('throttle:30,1')->name('interviews.complete');
         Route::get('job-applications/{jobApplication}/review', [ApplicationReviewController::class, 'show'])
             ->name('job-applications.review');
         Route::post('job-applications/{jobApplication}/notes', [ApplicationReviewController::class, 'note'])

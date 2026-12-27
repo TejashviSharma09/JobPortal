@@ -6,6 +6,7 @@
         <p>Withdrawn {{ $application->withdrawn_at->format('Y-m-d H:i') }} UTC</p>
     @endif
     <p><a class="underline text-indigo-600" href="{{ route('my-job-applications.history', $application) }}">View status history</a></p>
+    <p><a class="underline text-indigo-600" href="{{ route('interviews.show', $application) }}">Interviews</a></p>
     @if($application->status->canWithdraw())
         @can('withdraw', $application)
             <form action="{{ route('my-job-applications.withdraw', $application) }}" method="POST">

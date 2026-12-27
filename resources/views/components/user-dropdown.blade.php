@@ -81,6 +81,9 @@
                 <x-dropdown-link :href="route('my-company-invitations.index')" :active="request()->routeIs('my-company-invitations.*')">
                     Company Invitations
                 </x-dropdown-link>
+                <x-dropdown-link :href="route('interviews.index')" :active="request()->routeIs('interviews.*')">
+                    My Interviews
+                </x-dropdown-link>
                 <x-dropdown-link :href="route('saved-jobs.index')" :active="request()->routeIs('saved-jobs.*')">
                     Saved Jobs
                 </x-dropdown-link>

@@ -145,6 +145,11 @@ class EmployerJobPostController extends Controller
         DB::transaction(function () use ($employerJobPost, $lifecycle) {
             $job = Job::query()->lockForUpdate()->findOrFail($employerJobPost->id);
             $this->authorize('delete', $job);
+            if (\App\Models\Interview::query()->scheduled()
+                ->whereIn('job_application_id', $job->jobApplications()->select('job_applications.id'))
+                ->lockForUpdate()->first(['id'])) {
+                throw ValidationException::withMessages(['status' => 'Cancel or complete scheduled interviews before archiving this job.']);
+            }
             $lifecycle->retirePublicationForArchive($job, now());
             if (!$job->delete()) {
                 throw new \RuntimeException('Unable to archive job.');

@@ -15,6 +15,7 @@
     <x-card class="mb-4">
         <p class="font-medium">{{ $application->job->title }}</p>
         <p class="text-sm">Status: {{ $application->status->label() }}</p>
+        <a class="text-sm underline text-indigo-700" href="{{ route('interviews.show', $application) }}">Interview history and scheduling</a>
         <p class="text-sm">Expected salary: {{ $application->compensationLabel() }}</p>
         @if($application->job->trashed())
             <p class="text-sm text-slate-600">Archived job — read-only review.</p>

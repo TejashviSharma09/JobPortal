@@ -8,6 +8,7 @@ use App\Events\CommittedEvents;
 use App\Models\Job;
 use App\Models\JobApplication;
 use App\Models\User;
+use App\Services\InterviewRecords;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -30,6 +31,7 @@ class WithdrawJobApplication
                 throw ValidationException::withMessages(['status' => 'This application can no longer be withdrawn.']);
             }
 
+            InterviewRecords::cancelActive($application, $actor, 'Application withdrawn.');
             $previous = $application->status;
             $now = now();
             $application->status = ApplicationStatus::Withdrawn;
@@ -49,6 +51,6 @@ class WithdrawJobApplication
                 $application->id, $job->id, $job->company_id, $history->id,
                 $previous->value, $application->status->value,
             ));
-        });
+        }, 3);
     }
 }
