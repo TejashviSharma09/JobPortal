@@ -17,6 +17,11 @@ class Company extends Model
     
     protected $fillable = ['name', 'slug', 'website', 'description'];
 
+    protected function casts(): array
+    {
+        return ['verified_at' => 'immutable_datetime', 'verification_revision' => 'integer'];
+    }
+
     public function invitations(): HasMany
     {
         return $this->hasMany(CompanyInvitation::class);

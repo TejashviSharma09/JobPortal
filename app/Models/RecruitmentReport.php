@@ -12,7 +12,7 @@ class RecruitmentReport extends Model
 
     protected function casts(): array
     {
-        return ['completed_at' => 'immutable_datetime'];
+        return ['completed_at' => 'immutable_datetime', 'cohort_days' => 'integer'];
     }
 
     public function company(): BelongsTo

@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
+use App\Services\AuditTrail;
 
 class JobLifecycle
 {
@@ -32,7 +33,7 @@ class JobLifecycle
             $job->submitted_by = $actor->id;
             $job->submitted_at = now();
             $job->review_version = (string) Str::uuid();
-            $this->save($job);
+            $this->save($job, $actor);
 
             return $job;
         }, 3);
@@ -74,9 +75,9 @@ class JobLifecycle
                 $job->review_version = (string) Str::uuid();
                 $job->status = JobStatus::Scheduled;
                 $job->published_at = null;
-                $this->save($job);
+                $this->save($job, $actor);
             } else {
-                $this->makePublished($job, $now);
+                $this->makePublished($job, $now, $actor);
             }
 
             return $job;
@@ -101,7 +102,7 @@ class JobLifecycle
             $job->reviewed_at = now();
             $job->rejection_reason = $reason;
             $job->review_version = null;
-            $this->save($job);
+            $this->save($job, $actor);
 
             return $job;
         }, 3);
@@ -124,7 +125,7 @@ class JobLifecycle
                 }
             }
             $this->checkReviewVersion($job, $reviewVersion);
-            $this->returnToDraft($job);
+            $this->returnToDraft($job, $actor);
 
             return $job;
         }, 3);
@@ -142,7 +143,7 @@ class JobLifecycle
         return DB::transaction(function () use ($candidate) {
             $job = $this->lockTenantJob($candidate, false);
             $now = now();
-            if (!$job || $job->status !== JobStatus::Scheduled
+            if (!$job || $job->moderation_blocked_at || $job->status !== JobStatus::Scheduled
                 || !$job->scheduled_publish_at || $job->scheduled_publish_at->gt($now)) {
                 return false;
             }
@@ -182,8 +183,8 @@ class JobLifecycle
     public function close(User $actor, Job $job): Job
     {
         return DB::transaction(function () use ($actor, $job) {
-            $job = Job::query()->lockForUpdate()->findOrFail($job->id);
-            Gate::forUser(User::findOrFail($actor->id))->authorize('close', $job);
+            $job = $this->lockTenantJob($job);
+            Gate::forUser(User::query()->lockForUpdate()->findOrFail($actor->id))->authorize('close', $job);
             $now = now();
 
             if ($job->effectiveStatus($now) !== JobStatus::Published) {
@@ -192,7 +193,7 @@ class JobLifecycle
 
             $job->status = JobStatus::Closed;
             $job->closed_at = $now;
-            $this->save($job);
+            $this->save($job, $actor);
             CommittedEvents::dispatch(new JobClosed($job->id, $job->company_id, 'manual'));
 
             return $job;
@@ -201,8 +202,15 @@ class JobLifecycle
 
     public function expire(int $jobId): bool
     {
-        return DB::transaction(function () use ($jobId) {
-            $job = Job::query()->lockForUpdate()->find($jobId);
+        $candidate = Job::find($jobId);
+        if (!$candidate) {
+            return false;
+        }
+        return DB::transaction(function () use ($candidate) {
+            if ($candidate->company_id) {
+                Company::query()->lockForUpdate()->find($candidate->company_id);
+            }
+            $job = Job::query()->where('company_id', $candidate->company_id)->lockForUpdate()->find($candidate->id);
             if (!$job || $job->status !== JobStatus::Published || $job->effectiveStatus(now()) !== JobStatus::Expired) {
                 return false;
             }
@@ -216,10 +224,10 @@ class JobLifecycle
 
     // Caller already holds job lock and authorization. Archive revokes pending
     // review and scheduled publication; restore never puts a job online.
-    public function retirePublicationForArchive(Job $job, CarbonInterface $at): void
+    public function retirePublicationForArchive(Job $job, CarbonInterface $at, ?User $actor = null): void
     {
         if (in_array($job->status, [JobStatus::PendingApproval, JobStatus::Scheduled], true)) {
-            $this->returnToDraft($job);
+            $this->returnToDraft($job, $actor);
             return;
         }
         if ($job->status !== JobStatus::Published) {
@@ -231,7 +239,7 @@ class JobLifecycle
             $job->status = JobStatus::Closed;
             $job->closed_at = $at;
         }
-        $this->save($job);
+        $this->save($job, $actor);
         if ($job->status === JobStatus::Closed) {
             CommittedEvents::dispatch(new JobClosed($job->id, $job->company_id, 'archive'));
         }
@@ -251,13 +259,13 @@ class JobLifecycle
         return $locked;
     }
 
-    private function makePublished(Job $job, CarbonInterface $now): void
+    private function makePublished(Job $job, CarbonInterface $now, ?User $actor = null): void
     {
         $job->status = JobStatus::Published;
         $job->review_version = null;
         $job->published_at = $now;
         $job->closed_at = null;
-        $this->save($job);
+        $this->save($job, $actor);
         CommittedEvents::dispatch(new JobPublished($job->id, $job->company_id));
     }
 
@@ -274,11 +282,11 @@ class JobLifecycle
         }
     }
 
-    private function returnToDraft(Job $job): void
+    private function returnToDraft(Job $job, ?User $actor = null): void
     {
         $this->clearReview($job);
         $job->status = JobStatus::Draft;
-        $this->save($job);
+        $this->save($job, $actor);
     }
 
     private function clearReview(Job $job): void
@@ -294,10 +302,15 @@ class JobLifecycle
         throw ValidationException::withMessages(['status' => $message]);
     }
 
-    private function save(Job $job): void
+    private function save(Job $job, ?User $actor = null): void
     {
+        $previous = $job->getRawOriginal('status');
         if (!$job->saveOrFail()) {
             throw new RuntimeException('Unable to persist the job lifecycle transition.');
+        }
+        if ($job->wasChanged('status') && $job->company_id && Job::withTrashed()->tenantResolved()->whereKey($job->id)->exists()) {
+            AuditTrail::record($actor, $job->company_id, 'job.status_changed', 'job', $job->id,
+                ['from' => $previous, 'to' => $job->status->value]);
         }
     }
 }

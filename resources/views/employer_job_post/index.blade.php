@@ -63,7 +63,7 @@
         <x-job-card :$job>
 
             <div class="mb-3 text-sm font-semibold">
-                {{ $job->effectiveStatus()->label() }}{{ $job->trashed() ? ' · Archived' : '' }}
+                {{ $job->effectiveStatus()->label() }}{{ $job->trashed() ? ' · Archived' : '' }}{{ $job->moderation_blocked_at ? ' · Platform hold' : '' }}
             </div>
             @if($job->published_at)
                 <p class="text-xs text-slate-500">Published {{ $job->published_at->format('Y-m-d H:i') }} UTC</p>

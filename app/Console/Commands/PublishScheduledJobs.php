@@ -16,7 +16,7 @@ class PublishScheduledJobs extends Command
     public function handle(JobLifecycle $lifecycle): int
     {
         $published = $failed = 0;
-        Job::query()->tenantResolved()->where('status', JobStatus::Scheduled->value)
+        Job::query()->tenantResolved()->whereNull('moderation_blocked_at')->where('status', JobStatus::Scheduled->value)
             ->whereNotNull('scheduled_publish_at')->where('scheduled_publish_at', '<=', now())
             ->select('job_listings.id')->chunkById(100, function ($jobs) use ($lifecycle, &$published, &$failed) {
                 foreach ($jobs as $job) {

@@ -95,6 +95,12 @@ class GenerateRecruitmentReport implements ShouldQueue
             foreach (\App\Enums\ApplicationStatus::cases() as $status) {
                 $csv .= $status->value.','.(int) ($counts['statuses'][$status->value] ?? 0)."\n";
             }
+            $cohort = app(\App\Services\RecruitmentAnalytics::class)->cohort($requester, $company, $report->cohort_days);
+            $csv .= 'cohort_days,'.$cohort['days']."\n";
+            $csv .= 'cohort_submitted,'.$cohort['submitted']."\n";
+            foreach ($cohort['reached'] as $stage => $count) {
+                $csv .= 'cohort_reached_'.$stage.','.$count."\n";
+            }
             if (!Storage::disk('private')->put($path, $csv)) {
                 throw new RuntimeException('Could not write report.');
             }

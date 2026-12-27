@@ -40,6 +40,9 @@ class ManagePlatformAdmin extends Command
             }
 
             $user->forceFill(['is_platform_admin' => $grant])->saveOrFail();
+            if ($user->wasChanged('is_platform_admin')) {
+                \App\Services\AuditTrail::record(null, null, $grant ? 'platform_admin.granted' : 'platform_admin.revoked', 'user', $user->id, [], 'platform');
+            }
             Log::notice('Platform administration changed by CLI operator', [
                 'user_id' => $user->id,
                 'granted' => $grant,

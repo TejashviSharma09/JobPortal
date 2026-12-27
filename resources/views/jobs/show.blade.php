@@ -1,4 +1,8 @@
 <x-layout>
+    @include('discovery.errors')
+    @if($job->company->verified_at)
+        <p class="mb-2 text-sm font-medium text-green-700">Company identity reviewed by platform</p>
+    @endif
     @if($job->skills->isNotEmpty())
         <p class="mb-3 text-sm">Required skills: {{ $job->skills->pluck('name')->join(', ') }}</p>
     @endif
@@ -29,6 +33,23 @@
                     @if($isSaved) @method('DELETE') @endif
                     <x-button>{{ $isSaved ? 'Remove saved job' : 'Save job' }}</x-button>
                 </form>
+                <details class="mt-4">
+                    <summary class="cursor-pointer text-sm underline">Report this job</summary>
+                    <form method="POST" action="{{ route('jobs.report', $job) }}" class="mt-2 space-y-2">
+                        @csrf
+                        <label class="block text-sm">Reason
+                            <select name="reason" required class="block rounded border-slate-300">
+                                @foreach(\App\Models\JobReport::REASONS as $reason)
+                                    <option value="{{ $reason }}">{{ ucfirst($reason) }}</option>
+                                @endforeach
+                            </select>
+                        </label>
+                        <label class="block text-sm">Additional details (optional)
+                            <textarea name="details" maxlength="1000" class="block w-full rounded border-slate-300"></textarea>
+                        </label>
+                        <x-button>Submit report</x-button>
+                    </form>
+                </details>
             @endif
         @endauth
     </x-job-card>

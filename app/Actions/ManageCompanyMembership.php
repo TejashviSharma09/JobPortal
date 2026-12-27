@@ -6,6 +6,7 @@ use App\Enums\MembershipRole;
 use App\Enums\MembershipStatus;
 use App\Models\Company;
 use App\Models\User;
+use App\Services\AuditTrail;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -37,6 +38,8 @@ class ManageCompanyMembership
             if (!$membership->saveOrFail()) {
                 throw new \RuntimeException('Membership could not be saved.');
             }
+            AuditTrail::record($actor, $company->id, 'membership.created', 'membership', $membership->id,
+                ['role' => $role->value, 'status' => MembershipStatus::Active->value]);
         });
     }
 
@@ -61,10 +64,15 @@ class ManageCompanyMembership
                 throw ValidationException::withMessages(['status' => 'Only a verified account can be activated.']);
             }
 
+            $previous = ['role' => $member->role->value, 'status' => $member->status->value];
             $member->role = $role;
             $member->status = $status;
             if (!$member->saveOrFail()) {
                 throw new \RuntimeException('Membership could not be saved.');
+            }
+            if ($member->wasChanged(['role', 'status'])) {
+                AuditTrail::record($actor, $company->id, 'membership.updated', 'membership', $member->id,
+                    ['previous' => $previous, 'role' => $role->value, 'status' => $status->value]);
             }
         });
     }

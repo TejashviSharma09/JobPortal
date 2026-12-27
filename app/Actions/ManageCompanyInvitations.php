@@ -9,6 +9,7 @@ use App\Events\CompanyInvitationCreated;
 use App\Models\Company;
 use App\Models\CompanyInvitation;
 use App\Models\User;
+use App\Services\AuditTrail;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -49,6 +50,7 @@ class ManageCompanyInvitations
                 'expires_at' => now()->addDays(7),
             ]);
             $this->save($invitation);
+            AuditTrail::record($actor, $company->id, 'invitation.created', 'invitation', $invitation->id, ['role' => $role->value]);
             CommittedEvents::dispatch(new CompanyInvitationCreated($invitation->id));
 
             return $invitation;
@@ -71,6 +73,7 @@ class ManageCompanyInvitations
             $invite->revoked_by = $actor->id;
             $invite->pending_key = null;
             $this->save($invite);
+            AuditTrail::record($actor, $company->id, 'invitation.revoked', 'invitation', $invite->id);
         });
     }
 
@@ -112,6 +115,7 @@ class ManageCompanyInvitations
             $invite->accepted_at = now();
             $invite->pending_key = null;
             $this->save($invite);
+            AuditTrail::record($recipient, $company->id, 'invitation.accepted', 'invitation', $invite->id, ['membership_id' => $membership->id, 'role' => $invite->role->value]);
         });
     }
 

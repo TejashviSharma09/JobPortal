@@ -1,0 +1,1839 @@
+diff --git a/app/Actions/DuplicateJob.php b/app/Actions/DuplicateJob.php
+index 93c4f3a..f0de28e 100644
+--- a/app/Actions/DuplicateJob.php
++++ b/app/Actions/DuplicateJob.php
+@@ -35,6 +35,7 @@ public function execute(User $actor, Job $source): Job
+                 throw new RuntimeException('Unable to duplicate job.');
+             }
+             $copy->skills()->sync($source->skills()->pluck('skills.id')->all());
++            \App\Services\AuditTrail::record($actor, $company->id, 'job.duplicated', 'job', $copy->id, ['source_id' => $source->id]);
+             $companyId = $company->id;
+             DB::afterCommit(fn () => app(RecruitmentCache::class)->invalidate('company:counts:'.$companyId));
+ 
+diff --git a/app/Actions/JobLifecycle.php b/app/Actions/JobLifecycle.php
+index b6f591d..a064270 100644
+--- a/app/Actions/JobLifecycle.php
++++ b/app/Actions/JobLifecycle.php
+@@ -16,6 +16,7 @@
+ use Illuminate\Support\Str;
+ use Illuminate\Validation\ValidationException;
+ use RuntimeException;
++use App\Services\AuditTrail;
+ 
+ class JobLifecycle
+ {
+@@ -32,7 +33,7 @@ public function submit(User $actor, Job $job): Job
+             $job->submitted_by = $actor->id;
+             $job->submitted_at = now();
+             $job->review_version = (string) Str::uuid();
+-            $this->save($job);
++            $this->save($job, $actor);
+ 
+             return $job;
+         }, 3);
+@@ -74,9 +75,9 @@ public function publish(
+                 $job->review_version = (string) Str::uuid();
+                 $job->status = JobStatus::Scheduled;
+                 $job->published_at = null;
+-                $this->save($job);
++                $this->save($job, $actor);
+             } else {
+-                $this->makePublished($job, $now);
++                $this->makePublished($job, $now, $actor);
+             }
+ 
+             return $job;
+@@ -101,7 +102,7 @@ public function reject(User $actor, Job $job, string $reason, string $reviewVers
+             $job->reviewed_at = now();
+             $job->rejection_reason = $reason;
+             $job->review_version = null;
+-            $this->save($job);
++            $this->save($job, $actor);
+ 
+             return $job;
+         }, 3);
+@@ -124,7 +125,7 @@ public function cancelReview(User $actor, Job $job, string $expectedStatus, ?str
+                 }
+             }
+             $this->checkReviewVersion($job, $reviewVersion);
+-            $this->returnToDraft($job);
++            $this->returnToDraft($job, $actor);
+ 
+             return $job;
+         }, 3);
+@@ -142,7 +143,7 @@ public function publishDue(int $jobId): bool
+         return DB::transaction(function () use ($candidate) {
+             $job = $this->lockTenantJob($candidate, false);
+             $now = now();
+-            if (!$job || $job->status !== JobStatus::Scheduled
++            if (!$job || $job->moderation_blocked_at || $job->status !== JobStatus::Scheduled
+                 || !$job->scheduled_publish_at || $job->scheduled_publish_at->gt($now)) {
+                 return false;
+             }
+@@ -182,8 +183,8 @@ public function publishDue(int $jobId): bool
+     public function close(User $actor, Job $job): Job
+     {
+         return DB::transaction(function () use ($actor, $job) {
+-            $job = Job::query()->lockForUpdate()->findOrFail($job->id);
+-            Gate::forUser(User::findOrFail($actor->id))->authorize('close', $job);
++            $job = $this->lockTenantJob($job);
++            Gate::forUser(User::query()->lockForUpdate()->findOrFail($actor->id))->authorize('close', $job);
+             $now = now();
+ 
+             if ($job->effectiveStatus($now) !== JobStatus::Published) {
+@@ -192,7 +193,7 @@ public function close(User $actor, Job $job): Job
+ 
+             $job->status = JobStatus::Closed;
+             $job->closed_at = $now;
+-            $this->save($job);
++            $this->save($job, $actor);
+             CommittedEvents::dispatch(new JobClosed($job->id, $job->company_id, 'manual'));
+ 
+             return $job;
+@@ -201,8 +202,15 @@ public function close(User $actor, Job $job): Job
+ 
+     public function expire(int $jobId): bool
+     {
+-        return DB::transaction(function () use ($jobId) {
+-            $job = Job::query()->lockForUpdate()->find($jobId);
++        $candidate = Job::find($jobId);
++        if (!$candidate) {
++            return false;
++        }
++        return DB::transaction(function () use ($candidate) {
++            if ($candidate->company_id) {
++                Company::query()->lockForUpdate()->find($candidate->company_id);
++            }
++            $job = Job::query()->where('company_id', $candidate->company_id)->lockForUpdate()->find($candidate->id);
+             if (!$job || $job->status !== JobStatus::Published || $job->effectiveStatus(now()) !== JobStatus::Expired) {
+                 return false;
+             }
+@@ -216,10 +224,10 @@ public function expire(int $jobId): bool
+ 
+     // Caller already holds job lock and authorization. Archive revokes pending
+     // review and scheduled publication; restore never puts a job online.
+-    public function retirePublicationForArchive(Job $job, CarbonInterface $at): void
++    public function retirePublicationForArchive(Job $job, CarbonInterface $at, ?User $actor = null): void
+     {
+         if (in_array($job->status, [JobStatus::PendingApproval, JobStatus::Scheduled], true)) {
+-            $this->returnToDraft($job);
++            $this->returnToDraft($job, $actor);
+             return;
+         }
+         if ($job->status !== JobStatus::Published) {
+@@ -231,7 +239,7 @@ public function retirePublicationForArchive(Job $job, CarbonInterface $at): void
+             $job->status = JobStatus::Closed;
+             $job->closed_at = $at;
+         }
+-        $this->save($job);
++        $this->save($job, $actor);
+         if ($job->status === JobStatus::Closed) {
+             CommittedEvents::dispatch(new JobClosed($job->id, $job->company_id, 'archive'));
+         }
+@@ -251,13 +259,13 @@ private function lockTenantJob(Job $job, bool $fail = true): ?Job
+         return $locked;
+     }
+ 
+-    private function makePublished(Job $job, CarbonInterface $now): void
++    private function makePublished(Job $job, CarbonInterface $now, ?User $actor = null): void
+     {
+         $job->status = JobStatus::Published;
+         $job->review_version = null;
+         $job->published_at = $now;
+         $job->closed_at = null;
+-        $this->save($job);
++        $this->save($job, $actor);
+         CommittedEvents::dispatch(new JobPublished($job->id, $job->company_id));
+     }
+ 
+@@ -274,11 +282,11 @@ private function checkReviewVersion(Job $job, ?string $version): void
+         }
+     }
+ 
+-    private function returnToDraft(Job $job): void
++    private function returnToDraft(Job $job, ?User $actor = null): void
+     {
+         $this->clearReview($job);
+         $job->status = JobStatus::Draft;
+-        $this->save($job);
++        $this->save($job, $actor);
+     }
+ 
+     private function clearReview(Job $job): void
+@@ -294,10 +302,15 @@ private function invalid(string $message): never
+         throw ValidationException::withMessages(['status' => $message]);
+     }
+ 
+-    private function save(Job $job): void
++    private function save(Job $job, ?User $actor = null): void
+     {
++        $previous = $job->getRawOriginal('status');
+         if (!$job->saveOrFail()) {
+             throw new RuntimeException('Unable to persist the job lifecycle transition.');
+         }
++        if ($job->wasChanged('status') && $job->company_id && Job::withTrashed()->tenantResolved()->whereKey($job->id)->exists()) {
++            AuditTrail::record($actor, $job->company_id, 'job.status_changed', 'job', $job->id,
++                ['from' => $previous, 'to' => $job->status->value]);
++        }
+     }
+ }
+diff --git a/app/Actions/ManageCompanyInvitations.php b/app/Actions/ManageCompanyInvitations.php
+index eec2dcd..0ca6ef5 100644
+--- a/app/Actions/ManageCompanyInvitations.php
++++ b/app/Actions/ManageCompanyInvitations.php
+@@ -9,6 +9,7 @@
+ use App\Models\Company;
+ use App\Models\CompanyInvitation;
+ use App\Models\User;
++use App\Services\AuditTrail;
+ use Illuminate\Support\Facades\DB;
+ use Illuminate\Support\Facades\Gate;
+ use Illuminate\Validation\ValidationException;
+@@ -49,6 +50,7 @@ public function invite(User $actor, Company $company, string $email, MembershipR
+                 'expires_at' => now()->addDays(7),
+             ]);
+             $this->save($invitation);
++            AuditTrail::record($actor, $company->id, 'invitation.created', 'invitation', $invitation->id, ['role' => $role->value]);
+             CommittedEvents::dispatch(new CompanyInvitationCreated($invitation->id));
+ 
+             return $invitation;
+@@ -71,6 +73,7 @@ public function revoke(User $actor, Company $company, string $id): void
+             $invite->revoked_by = $actor->id;
+             $invite->pending_key = null;
+             $this->save($invite);
++            AuditTrail::record($actor, $company->id, 'invitation.revoked', 'invitation', $invite->id);
+         });
+     }
+ 
+@@ -112,6 +115,7 @@ public function accept(User $recipient, CompanyInvitation $invitation): void
+             $invite->accepted_at = now();
+             $invite->pending_key = null;
+             $this->save($invite);
++            AuditTrail::record($recipient, $company->id, 'invitation.accepted', 'invitation', $invite->id, ['membership_id' => $membership->id, 'role' => $invite->role->value]);
+         });
+     }
+ 
+diff --git a/app/Actions/ManageCompanyMembership.php b/app/Actions/ManageCompanyMembership.php
+index d430d32..bbfdf74 100644
+--- a/app/Actions/ManageCompanyMembership.php
++++ b/app/Actions/ManageCompanyMembership.php
+@@ -6,6 +6,7 @@
+ use App\Enums\MembershipStatus;
+ use App\Models\Company;
+ use App\Models\User;
++use App\Services\AuditTrail;
+ use Illuminate\Support\Facades\DB;
+ use Illuminate\Support\Facades\Gate;
+ use Illuminate\Validation\ValidationException;
+@@ -37,6 +38,8 @@ public function provision(User $actor, Company $company, string $email, Membersh
+             if (!$membership->saveOrFail()) {
+                 throw new \RuntimeException('Membership could not be saved.');
+             }
++            AuditTrail::record($actor, $company->id, 'membership.created', 'membership', $membership->id,
++                ['role' => $role->value, 'status' => MembershipStatus::Active->value]);
+         });
+     }
+ 
+@@ -61,11 +64,16 @@ public function update(User $actor, Company $company, int $memberId, MembershipR
+                 throw ValidationException::withMessages(['status' => 'Only a verified account can be activated.']);
+             }
+ 
++            $previous = ['role' => $member->role->value, 'status' => $member->status->value];
+             $member->role = $role;
+             $member->status = $status;
+             if (!$member->saveOrFail()) {
+                 throw new \RuntimeException('Membership could not be saved.');
+             }
++            if ($member->wasChanged(['role', 'status'])) {
++                AuditTrail::record($actor, $company->id, 'membership.updated', 'membership', $member->id,
++                    ['previous' => $previous, 'role' => $role->value, 'status' => $status->value]);
++            }
+         });
+     }
+ }
+\ No newline at end of file
+diff --git a/app/Actions/ModeratePlatform.php b/app/Actions/ModeratePlatform.php
+new file mode 100644
+index 0000000..425e006
+--- /dev/null
++++ b/app/Actions/ModeratePlatform.php
+@@ -0,0 +1,117 @@
++<?php
++
++namespace App\Actions;
++
++use App\Events\CommittedEvents;
++use App\Events\JobModerationChanged;
++use App\Models\Company;
++use App\Models\Job;
++use App\Models\JobReport;
++use App\Models\User;
++use App\Services\AuditTrail;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Validation\ValidationException;
++use RuntimeException;
++
++class ModeratePlatform
++{
++    public function report(User $actor, Job $source, string $reason, ?string $details): void
++    {
++        DB::transaction(function () use ($actor, $source, $reason, $details) {
++            $job = $this->lockJob($source);
++            $actor = User::query()->lockForUpdate()->findOrFail($actor->id);
++            abort_unless($actor->hasVerifiedEmail() && Job::publiclyVisible()->whereKey($job->id)->exists(), 404);
++            if (!in_array($reason, JobReport::REASONS, true)) {
++                $this->invalid('Choose a valid report reason.');
++            }
++            if (JobReport::where('job_id', $job->id)->where('reporter_id', $actor->id)->exists()) {
++                $this->invalid('You have already reported this job.');
++            }
++            $report = JobReport::forceCreate([
++                'job_id' => $job->id, 'reporter_id' => $actor->id, 'reason' => $reason,
++                'details' => $details, 'status' => 'open',
++            ]);
++            AuditTrail::record($actor, $job->company_id, 'job.reported', 'job_report', $report->id, [], 'platform');
++        }, 3);
++    }
++
++    public function verify(User $actor, Company $source, bool $verified, int $revision): void
++    {
++        DB::transaction(function () use ($actor, $source, $verified, $revision) {
++            $company = Company::query()->lockForUpdate()->findOrFail($source->id);
++            $actor = $this->operator($actor);
++            if ($company->verification_revision !== $revision || ($company->verified_at !== null) === $verified) {
++                $this->invalid('Verification state changed. Reload the company.');
++            }
++            $this->save($company->forceFill([
++                'verified_at' => $verified ? now() : null, 'verified_by' => $verified ? $actor->id : null,
++                'verification_revision' => $revision + 1,
++            ]));
++            AuditTrail::record($actor, $company->id, $verified ? 'company.verified' : 'company.verification_revoked', 'company', $company->id);
++        }, 3);
++    }
++
++    public function hold(User $actor, Job $source, bool $blocked, int $revision, string $reason): void
++    {
++        DB::transaction(function () use ($actor, $source, $blocked, $revision, $reason) {
++            $job = $this->lockJob($source);
++            $actor = $this->operator($actor);
++            if ($job->moderation_revision !== $revision || ($job->moderation_blocked_at !== null) === $blocked) {
++                $this->invalid('Moderation state changed. Reload the job.');
++            }
++            $this->save($job->forceFill([
++                'moderation_blocked_at' => $blocked ? now() : null, 'moderated_by' => $actor->id,
++                'moderation_reason' => $reason, 'moderation_revision' => $revision + 1,
++            ]));
++            AuditTrail::record($actor, $job->company_id, $blocked ? 'job.moderation_held' : 'job.moderation_released', 'job', $job->id, ['reason' => $reason], 'platform');
++            if ($job->company_id && Job::withTrashed()->tenantResolved()->whereKey($job->id)->exists()) {
++                AuditTrail::record(null, $job->company_id, $blocked ? 'job.visibility_held' : 'job.visibility_released', 'job', $job->id);
++            }
++            CommittedEvents::dispatch(new JobModerationChanged($job->id, $job->company_id));
++        }, 3);
++    }
++
++    public function resolve(User $actor, JobReport $source, string $status, string $resolution): void
++    {
++        DB::transaction(function () use ($actor, $source, $status, $resolution) {
++            $job = $this->lockJob(Job::withTrashed()->findOrFail($source->job_id));
++            $actor = $this->operator($actor);
++            $report = JobReport::where('job_id', $job->id)->lockForUpdate()->findOrFail($source->id);
++            if ($report->status !== 'open' || !in_array($status, ['resolved', 'dismissed'], true)) {
++                $this->invalid('This report has already been decided.');
++            }
++            $this->save($report->forceFill([
++                'status' => $status, 'resolved_at' => now(), 'resolved_by' => $actor->id, 'resolution' => $resolution,
++            ]));
++            AuditTrail::record($actor, $job->company_id, 'job_report.'.$status, 'job_report', $report->id, [], 'platform');
++        }, 3);
++    }
++
++    private function lockJob(Job $source): Job
++    {
++        if ($source->company_id) {
++            Company::query()->lockForUpdate()->findOrFail($source->company_id);
++        }
++        return Job::withTrashed()->where('company_id', $source->company_id)->lockForUpdate()->findOrFail($source->id);
++    }
++
++    private function operator(User $actor): User
++    {
++        $actor = User::query()->lockForUpdate()->findOrFail($actor->id);
++        Gate::forUser($actor)->authorize('access-platform-admin');
++        return $actor;
++    }
++
++    private function save(\Illuminate\Database\Eloquent\Model $model): void
++    {
++        if (!$model->saveOrFail()) {
++            throw new RuntimeException('Could not persist moderation decision.');
++        }
++    }
++
++    private function invalid(string $message): never
++    {
++        throw ValidationException::withMessages(['moderation' => $message]);
++    }
++}
+diff --git a/app/Actions/ReviewJobApplication.php b/app/Actions/ReviewJobApplication.php
+index 78fa5bf..63f554b 100644
+--- a/app/Actions/ReviewJobApplication.php
++++ b/app/Actions/ReviewJobApplication.php
+@@ -20,7 +20,7 @@ public function __construct(private RecruitmentApplicationLocks $locks) {}
+ 
+     public function note(User $actor, JobApplication $application, string $body): ApplicationNote
+     {
+-        return $this->withApplication($actor, $application, function (User $actor, JobApplication $application) use ($body) {
++        return $this->withApplication($actor, $application, function (User $actor, JobApplication $application, Job $job) use ($body) {
+             // Append-only notes preserve the original author and content.
+             $note = $application->recruiterNotes()->make();
+             $note->forceFill(['author_id' => $actor->id, 'body' => $body]);
+@@ -28,13 +28,14 @@ public function note(User $actor, JobApplication $application, string $body): Ap
+                 throw new RuntimeException('Unable to save recruiter note.');
+             }
+ 
++            \App\Services\AuditTrail::record($actor, $job->company_id, 'application.note_added', 'application', $application->id, ['note_id' => $note->id]);
+             return $note;
+         });
+     }
+ 
+     public function evaluate(User $actor, JobApplication $application, array $data): ApplicationEvaluation
+     {
+-        return $this->withApplication($actor, $application, function (User $actor, JobApplication $application) use ($data) {
++        return $this->withApplication($actor, $application, function (User $actor, JobApplication $application, Job $job) use ($data) {
+             // Only the authenticated reviewer's scorecard may be created/edited.
+             $evaluation = $application->evaluations()->where('reviewer_id', $actor->id)->lockForUpdate()->first();
+             $revision = $evaluation?->revision ?? 0;
+@@ -50,6 +51,7 @@ public function evaluate(User $actor, JobApplication $application, array $data):
+                 throw new RuntimeException('Unable to save candidate evaluation.');
+             }
+ 
++            \App\Services\AuditTrail::record($actor, $job->company_id, 'application.evaluated', 'application', $application->id, ['evaluation_id' => $evaluation->id, 'revision' => $revision + 1]);
+             return $evaluation;
+         });
+     }
+@@ -65,7 +67,7 @@ private function withApplication(User $actor, JobApplication $application, calla
+             // Recheck against locked records, including withdrawal/terminal state.
+             Gate::forUser($actor)->authorize('reviewCandidate', $application);
+ 
+-            return $operation($actor, $application);
++            return $operation($actor, $application, $job);
+         }, 3);
+     }
+ }
+diff --git a/app/Console/Commands/ManagePlatformAdmin.php b/app/Console/Commands/ManagePlatformAdmin.php
+index 9ca8473..97c205e 100644
+--- a/app/Console/Commands/ManagePlatformAdmin.php
++++ b/app/Console/Commands/ManagePlatformAdmin.php
+@@ -40,6 +40,9 @@ public function handle(): int
+             }
+ 
+             $user->forceFill(['is_platform_admin' => $grant])->saveOrFail();
++            if ($user->wasChanged('is_platform_admin')) {
++                \App\Services\AuditTrail::record(null, null, $grant ? 'platform_admin.granted' : 'platform_admin.revoked', 'user', $user->id, [], 'platform');
++            }
+             Log::notice('Platform administration changed by CLI operator', [
+                 'user_id' => $user->id,
+                 'granted' => $grant,
+diff --git a/app/Console/Commands/PublishScheduledJobs.php b/app/Console/Commands/PublishScheduledJobs.php
+index 3814bc3..0ba29aa 100644
+--- a/app/Console/Commands/PublishScheduledJobs.php
++++ b/app/Console/Commands/PublishScheduledJobs.php
+@@ -16,7 +16,7 @@ class PublishScheduledJobs extends Command
+     public function handle(JobLifecycle $lifecycle): int
+     {
+         $published = $failed = 0;
+-        Job::query()->tenantResolved()->where('status', JobStatus::Scheduled->value)
++        Job::query()->tenantResolved()->whereNull('moderation_blocked_at')->where('status', JobStatus::Scheduled->value)
+             ->whereNotNull('scheduled_publish_at')->where('scheduled_publish_at', '<=', now())
+             ->select('job_listings.id')->chunkById(100, function ($jobs) use ($lifecycle, &$published, &$failed) {
+                 foreach ($jobs as $job) {
+diff --git a/app/Events/JobModerationChanged.php b/app/Events/JobModerationChanged.php
+new file mode 100644
+index 0000000..998be33
+--- /dev/null
++++ b/app/Events/JobModerationChanged.php
+@@ -0,0 +1,8 @@
++<?php
++
++namespace App\Events;
++
++final readonly class JobModerationChanged
++{
++    public function __construct(public int $jobId, public ?int $companyId) {}
++}
+diff --git a/app/Http/Controllers/CompanyProfileController.php b/app/Http/Controllers/CompanyProfileController.php
+index 2049970..6e05418 100644
+--- a/app/Http/Controllers/CompanyProfileController.php
++++ b/app/Http/Controllers/CompanyProfileController.php
+@@ -5,6 +5,7 @@
+ use App\Http\Requests\UpdateCompanyRequest;
+ use App\Models\Company;
+ use App\Models\User;
++use App\Services\AuditTrail;
+ use Illuminate\Support\Facades\DB;
+ use Illuminate\Support\Facades\Gate;
+ 
+@@ -23,9 +24,21 @@ public function update(UpdateCompanyRequest $request, Company $company)
+             $company = Company::query()->lockForUpdate()->findOrFail($company->id);
+             $actor = User::findOrFail($request->user()->id);
+             Gate::forUser($actor)->authorize('update', $company);
+-            if (!$company->fill($request->safe()->only(['name', 'website', 'description']))->saveOrFail()) {
++            $company->fill($request->safe()->only(['name', 'website', 'description']));
++            $invalidated = $company->isDirty(['name', 'website']) && $company->verified_at !== null;
++            if ($company->isDirty(['name', 'website'])) {
++                $company->forceFill(['verified_at' => null, 'verified_by' => null,
++                    'verification_revision' => $company->verification_revision + 1]);
++            }
++            if (!$company->saveOrFail()) {
+                 throw new \RuntimeException('Company profile could not be saved.');
+             }
++            if ($company->wasChanged(['name', 'website', 'description'])) {
++                AuditTrail::record($actor, $company->id, 'company.profile_updated', 'company', $company->id);
++            }
++            if ($invalidated) {
++                AuditTrail::record($actor, $company->id, 'company.verification_invalidated', 'company', $company->id);
++            }
+         });
+ 
+         return redirect()->route('company-profile.edit', $company)->with('success', 'Company profile updated.');
+diff --git a/app/Http/Controllers/EmployerJobPostController.php b/app/Http/Controllers/EmployerJobPostController.php
+index 3ddd359..b151650 100644
+--- a/app/Http/Controllers/EmployerJobPostController.php
++++ b/app/Http/Controllers/EmployerJobPostController.php
+@@ -87,6 +87,7 @@ public function store(JobPostRequest $request)
+             $job = $company->jobs()->make();
+             $job->creator()->associate($actor);
+             $this->saveDetails($job, $request);
++            \App\Services\AuditTrail::record($actor, $job->company_id, 'job.created', 'job', $job->id);
+             $companyId = (int) $company->id;
+             DB::afterCommit(fn () => app(RecruitmentCache::class)->invalidate('company:counts:'.$companyId));
+         });
+@@ -121,24 +122,28 @@ public function update(JobPostRequest $request, Job $employerJobPost)
+             $actor = User::query()->lockForUpdate()->findOrFail($request->user()->id);
+             Gate::forUser($actor)->authorize('update', $job);
+             $this->saveDetails($job, $request);
++            \App\Services\AuditTrail::record($actor, $job->company_id, 'job.updated', 'job', $job->id);
+         });
+ 
+         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
+             ->with('success', 'Job updated successfully.');
+     }
+ 
+-    public function restore(Job $job, JobLifecycle $lifecycle)
++    public function restore(Job $job, JobLifecycle $lifecycle, Request $request)
+     {
+         // $this->authorize('restore', $job);
+         // $job->restore();
+-        DB::transaction(function () use ($job, $lifecycle) {
+-            $job = Job::withTrashed()->lockForUpdate()->findOrFail($job->id);
+-            $this->authorize('restore', $job);
+-            $lifecycle->retirePublicationForArchive($job, $job->deleted_at);
++        DB::transaction(function () use ($job, $lifecycle, $request) {
++            abort_unless($job->company_id && Company::query()->lockForUpdate()->find($job->company_id), 403);
++            $job = Job::withTrashed()->where('company_id', $job->company_id)->lockForUpdate()->findOrFail($job->id);
++            $actor = User::query()->lockForUpdate()->findOrFail($request->user()->id);
++            Gate::forUser($actor)->authorize('restore', $job);
++            $lifecycle->retirePublicationForArchive($job, $job->deleted_at, $actor);
+             if (!$job->restore()) {
+                 throw new \RuntimeException('Unable to restore job.');
+             }
+-        });
++            \App\Services\AuditTrail::record($actor, $job->company_id, 'job.restored', 'job', $job->id);
++        }, 3);
+ 
+         return redirect()->route('employer-job-post.index', ['company_id' => $job->company_id])
+             ->with('success', 'Job restored.');
+@@ -147,23 +152,26 @@ public function restore(Job $job, JobLifecycle $lifecycle)
+     /**
+      * Remove the specified resource from storage.
+      */
+-    public function destroy(Job $employerJobPost, JobLifecycle $lifecycle)
++    public function destroy(Job $employerJobPost, JobLifecycle $lifecycle, Request $request)
+     {
+         // $this->authorize('delete', $employerJobPost); 
+         // $employerJobPost->delete(); 
+-        DB::transaction(function () use ($employerJobPost, $lifecycle) {
+-            $job = Job::query()->lockForUpdate()->findOrFail($employerJobPost->id);
+-            $this->authorize('delete', $job);
++        DB::transaction(function () use ($employerJobPost, $lifecycle, $request) {
++            abort_unless($employerJobPost->company_id && Company::query()->lockForUpdate()->find($employerJobPost->company_id), 403);
++            $job = Job::query()->where('company_id', $employerJobPost->company_id)->lockForUpdate()->findOrFail($employerJobPost->id);
++            $actor = User::query()->lockForUpdate()->findOrFail($request->user()->id);
++            Gate::forUser($actor)->authorize('delete', $job);
+             if (\App\Models\Interview::query()->scheduled()
+                 ->whereIn('job_application_id', $job->jobApplications()->select('job_applications.id'))
+                 ->lockForUpdate()->first(['id'])) {
+                 throw ValidationException::withMessages(['status' => 'Cancel or complete scheduled interviews before archiving this job.']);
+             }
+-            $lifecycle->retirePublicationForArchive($job, now());
++            $lifecycle->retirePublicationForArchive($job, now(), $actor);
+             if (!$job->delete()) {
+                 throw new \RuntimeException('Unable to archive job.');
+             }
+-        });
++            \App\Services\AuditTrail::record($actor, $job->company_id, 'job.archived', 'job', $job->id);
++        }, 3);
+ 
+         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
+             ->with('success', 'Job archived.');
+diff --git a/app/Http/Controllers/JobReportController.php b/app/Http/Controllers/JobReportController.php
+new file mode 100644
+index 0000000..b7301af
+--- /dev/null
++++ b/app/Http/Controllers/JobReportController.php
+@@ -0,0 +1,19 @@
++<?php
++
++namespace App\Http\Controllers;
++
++use App\Actions\ModeratePlatform;
++use App\Models\Job;
++use App\Models\JobReport;
++use Illuminate\Http\Request;
++use Illuminate\Validation\Rule;
++
++class JobReportController extends Controller
++{
++    public function store(Request $request, Job $job, ModeratePlatform $action)
++    {
++        $data = $request->validate(['reason' => ['required', Rule::in(JobReport::REASONS)], 'details' => ['nullable', 'string', 'max:1000']]);
++        $action->report($request->user(), $job, $data['reason'], $data['details'] ?? null);
++        return to_route('jobs.show', $job)->with('success', 'Report submitted for platform review.');
++    }
++}
+diff --git a/app/Http/Controllers/PlatformAdminController.php b/app/Http/Controllers/PlatformAdminController.php
+index 6f1aaaa..8f96a7a 100644
+--- a/app/Http/Controllers/PlatformAdminController.php
++++ b/app/Http/Controllers/PlatformAdminController.php
+@@ -15,6 +15,9 @@ public function __invoke()
+         return response()->view('platform-admin.index', [
+             'userCount' => User::count(),
+             'companyCount' => Company::count(),
++            'openReports' => \App\Models\JobReport::where('status', 'open')->count(),
++            'heldJobs' => \App\Models\Job::withTrashed()->whereNotNull('moderation_blocked_at')->count(),
++            'verifiedCompanies' => Company::whereNotNull('verified_at')->count(),
+         ])->header('Cache-Control', 'private, no-store');
+     }
+ }
+\ No newline at end of file
+diff --git a/app/Http/Controllers/PlatformModerationController.php b/app/Http/Controllers/PlatformModerationController.php
+new file mode 100644
+index 0000000..8e7a83c
+--- /dev/null
++++ b/app/Http/Controllers/PlatformModerationController.php
+@@ -0,0 +1,85 @@
++<?php
++
++namespace App\Http\Controllers;
++
++use App\Actions\ModeratePlatform;
++use App\Models\AuditEntry;
++use App\Models\Company;
++use App\Models\Job;
++use App\Models\JobReport;
++use Illuminate\Http\Request;
++use Illuminate\Validation\Rule;
++
++class PlatformModerationController extends Controller
++{
++    public function companies(Request $request)
++    {
++        $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'verification' => ['nullable', Rule::in(['verified', 'unverified'])]]);
++        $companies = Company::query()->select(['id', 'name', 'website', 'verified_at', 'verification_revision'])
++            ->when($data['search'] ?? null, fn ($q, $term) => $q->where('name', 'like', "%{$term}%"))
++            ->when(($data['verification'] ?? null) === 'verified', fn ($q) => $q->whereNotNull('verified_at'))
++            ->when(($data['verification'] ?? null) === 'unverified', fn ($q) => $q->whereNull('verified_at'))
++            ->latest('id')->paginate(20)->appends($data);
++        return response()->view('platform-admin.companies', compact('companies'))->header('Cache-Control', 'private, no-store');
++    }
++
++    public function jobs(Request $request)
++    {
++        $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'hold' => ['nullable', Rule::in(['held', 'clear'])]]);
++        $jobs = Job::withTrashed()->select(['id', 'company_id', 'title', 'status', 'deleted_at', 'moderation_blocked_at'])
++            ->with('company:id,name')
++            ->when($data['search'] ?? null, fn ($q, $term) => $q->where('title', 'like', "%{$term}%"))
++            ->when(($data['hold'] ?? null) === 'held', fn ($q) => $q->whereNotNull('moderation_blocked_at'))
++            ->when(($data['hold'] ?? null) === 'clear', fn ($q) => $q->whereNull('moderation_blocked_at'))
++            ->latest('id')->paginate(20)->appends($data);
++        return response()->view('platform-admin.jobs', compact('jobs'))->header('Cache-Control', 'private, no-store');
++    }
++
++    public function job(Job $job)
++    {
++        $job->load('company:id,name');
++        $reports = JobReport::where('job_id', $job->id)->latest('id')->paginate(15);
++        return response()->view('platform-admin.job', compact('job', 'reports'))->header('Cache-Control', 'private, no-store');
++    }
++
++    public function reports(Request $request)
++    {
++        $data = $request->validate(['status' => ['nullable', Rule::in(['open', 'resolved', 'dismissed', 'all'])]]);
++        $status = $data['status'] ?? 'open';
++        $reports = JobReport::with('job:id,title,company_id,deleted_at')
++            ->when($status !== 'all', fn ($q) => $q->where('status', $status))
++            ->latest('id')->paginate(20)->appends($data);
++        return response()->view('platform-admin.reports', compact('reports', 'status'))->header('Cache-Control', 'private, no-store');
++    }
++
++    public function audit(Request $request)
++    {
++        $data = $request->validate(['company_id' => ['nullable', 'integer', 'min:1'], 'visibility' => ['nullable', Rule::in(['company', 'platform'])]]);
++        $entries = AuditEntry::query()
++            ->when($data['company_id'] ?? null, fn ($q, $id) => $q->where('company_id', $id))
++            ->when($data['visibility'] ?? null, fn ($q, $visibility) => $q->where('visibility', $visibility))
++            ->latest('id')->paginate(30)->appends($data);
++        return response()->view('platform-admin.audit', compact('entries'))->header('Cache-Control', 'private, no-store');
++    }
++
++    public function verify(Request $request, Company $company, ModeratePlatform $action)
++    {
++        $data = $request->validate(['verified' => ['required', 'boolean'], 'revision' => ['required', 'integer', 'between:1,4294967294']]);
++        $action->verify($request->user(), $company, $request->boolean('verified'), (int) $data['revision']);
++        return to_route('platform-admin.companies')->with('success', 'Company verification updated.');
++    }
++
++    public function hold(Request $request, Job $job, ModeratePlatform $action)
++    {
++        $data = $request->validate(['blocked' => ['required', 'boolean'], 'revision' => ['required', 'integer', 'between:1,4294967294'], 'reason' => ['required', 'string', 'max:500']]);
++        $action->hold($request->user(), $job, $request->boolean('blocked'), (int) $data['revision'], $data['reason']);
++        return to_route('platform-admin.job', $job)->with('success', 'Job moderation updated.');
++    }
++
++    public function resolve(Request $request, JobReport $report, ModeratePlatform $action)
++    {
++        $data = $request->validate(['status' => ['required', Rule::in(['resolved', 'dismissed'])], 'resolution' => ['required', 'string', 'max:500']]);
++        $action->resolve($request->user(), $report, $data['status'], $data['resolution']);
++        return to_route('platform-admin.job', $report->job_id)->with('success', 'Report decided.');
++    }
++}
+diff --git a/app/Http/Controllers/RecruiterActivityController.php b/app/Http/Controllers/RecruiterActivityController.php
+new file mode 100644
+index 0000000..1484aaf
+--- /dev/null
++++ b/app/Http/Controllers/RecruiterActivityController.php
+@@ -0,0 +1,28 @@
++<?php
++
++namespace App\Http\Controllers;
++
++use App\Models\ApplicationStatusHistory;
++use App\Models\AuditEntry;
++use App\Models\Company;
++use App\Models\Interview;
++use App\Models\InterviewHistory;
++
++class RecruiterActivityController extends Controller
++{
++    public function __invoke(Company $company)
++    {
++        $this->authorize('viewRecruitment', $company);
++        $applicationIds = $company->jobApplications()->select('job_applications.id')->getQuery();
++        $entries = AuditEntry::query()->where('company_id', $company->id)->where('visibility', 'company')
++            ->latest('occurred_at')->orderByDesc('id')->paginate(20, ['*'], 'audit_page')->withQueryString();
++        $applications = ApplicationStatusHistory::query()->whereIn('job_application_id', $applicationIds)
++            ->latest('occurred_at')->orderByDesc('id')->paginate(20, ['*'], 'application_page')->withQueryString();
++        $interviews = InterviewHistory::query()->whereIn('interview_id', Interview::query()
++            ->whereIn('job_application_id', $applicationIds)->select('id'))
++            ->latest('occurred_at')->orderByDesc('id')->paginate(20, ['*'], 'interview_page')->withQueryString();
++
++        return response()->view('company.activity', compact('company', 'entries', 'applications', 'interviews'))
++            ->header('Cache-Control', 'private, no-store');
++    }
++}
+diff --git a/app/Http/Controllers/RecruiterDashboardController.php b/app/Http/Controllers/RecruiterDashboardController.php
+index eae809b..2065b31 100644
+--- a/app/Http/Controllers/RecruiterDashboardController.php
++++ b/app/Http/Controllers/RecruiterDashboardController.php
+@@ -5,16 +5,20 @@
+ use App\Models\Company;
+ use App\Services\CompanyRecruitmentQueries;
+ use Illuminate\Http\Request;
++use App\Services\RecruitmentAnalytics;
++use Illuminate\Validation\Rule;
+ 
+ class RecruiterDashboardController extends Controller
+ {
+-    public function __invoke(Request $request, Company $company, CompanyRecruitmentQueries $queries)
++    public function __invoke(Request $request, Company $company, CompanyRecruitmentQueries $queries, RecruitmentAnalytics $analytics)
+     {
+         $this->authorize('viewRecruitment', $company);
++        $days = (int) ($request->validate(['days' => ['nullable', Rule::in(RecruitmentAnalytics::WINDOWS)]])['days'] ?? 30);
++        $cohort = $analytics->cohort($request->user(), $company, $days);
+         $counts = $queries->cachedCompanyCounts($request->user(), $company);
+-        $applications = $queries->applications($request->user(), $company);
++        $applications = $queries->applications($request->user(), $company)->appends(['days' => $days]);
+ 
+-        return response()->view('company.dashboard', compact('company', 'counts', 'applications'))
++        return response()->view('company.dashboard', compact('company', 'counts', 'applications', 'cohort'))
+             ->header('Cache-Control', 'private, no-store');
+     }
+ }
+diff --git a/app/Http/Controllers/RecruitmentReportController.php b/app/Http/Controllers/RecruitmentReportController.php
+index b324b03..949f237 100644
+--- a/app/Http/Controllers/RecruitmentReportController.php
++++ b/app/Http/Controllers/RecruitmentReportController.php
+@@ -11,17 +11,37 @@
+ use Illuminate\Support\Facades\Log;
+ use Illuminate\Support\Facades\Storage;
+ use Throwable;
++use App\Services\AuditTrail;
++use App\Services\RecruitmentAnalytics;
++use Illuminate\Http\RedirectResponse;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Validation\Rule;
+ 
+ class RecruitmentReportController extends Controller
+ {
+-    public function store(Request $request, Company $company): JsonResponse
++    public function index(Request $request, Company $company)
+     {
+         Gate::authorize('viewRecruitment', $company);
+-        $report = RecruitmentReport::forceCreate([
+-            'company_id' => $company->id,
+-            'requested_by' => $request->user()->id,
+-            'status' => 'pending',
+-        ]);
++        $reports = RecruitmentReport::query()->where('company_id', $company->id)
++            ->where('requested_by', $request->user()->id)->latest('id')->paginate(20);
++        return response()->view('company.reports', compact('company', 'reports'))->header('Cache-Control', 'private, no-store');
++    }
++
++    public function store(Request $request, Company $company): JsonResponse|RedirectResponse
++    {
++        Gate::authorize('viewRecruitment', $company);
++        $days = (int) ($request->validate(['days' => ['nullable', Rule::in(RecruitmentAnalytics::WINDOWS)]])['days'] ?? 30);
++        $report = DB::transaction(function () use ($request, $company, $days) {
++            $company = Company::query()->lockForUpdate()->findOrFail($company->id);
++            $actor = \App\Models\User::query()->lockForUpdate()->findOrFail($request->user()->id);
++            Gate::forUser($actor)->authorize('viewRecruitment', $company);
++            $report = RecruitmentReport::forceCreate([
++                'company_id' => $company->id, 'requested_by' => $actor->id,
++                'status' => 'pending', 'cohort_days' => $days,
++            ]);
++            AuditTrail::record($actor, $company->id, 'report.requested', 'recruitment_report', $report->id, ['days' => $days]);
++            return $report;
++        });
+ 
+         try {
+             GenerateRecruitmentReport::dispatch($report->id)->onQueue('reports')->afterCommit();
+@@ -31,9 +51,15 @@ public function store(Request $request, Company $company): JsonResponse
+             RecruitmentReport::query()->whereKey($report->id)->where('status', 'pending')
+                 ->update(['status' => 'failed']);
+             Log::warning('Recruitment report enqueue failed.');
++            if ($request->boolean('web') && !$request->expectsJson()) {
++                return redirect()->route('recruitment-reports.index', $company)->with('error', 'Report enqueue failed.');
++            }
+             return response()->json(['id' => $report->id, 'status' => 'failed'], 503);
+         }
+ 
++        if ($request->boolean('web') && !$request->expectsJson()) {
++            return redirect()->route('recruitment-reports.index', $company)->with('success', 'Report requested. Refresh to check its status.');
++        }
+         return response()->json([
+             'id' => $report->id,
+             'status' => $report->fresh()->status,
+diff --git a/app/Jobs/GenerateRecruitmentReport.php b/app/Jobs/GenerateRecruitmentReport.php
+index 39b12fa..42f1578 100644
+--- a/app/Jobs/GenerateRecruitmentReport.php
++++ b/app/Jobs/GenerateRecruitmentReport.php
+@@ -95,6 +95,12 @@ private function generate(CompanyRecruitmentQueries $queries): void
+             foreach (\App\Enums\ApplicationStatus::cases() as $status) {
+                 $csv .= $status->value.','.(int) ($counts['statuses'][$status->value] ?? 0)."\n";
+             }
++            $cohort = app(\App\Services\RecruitmentAnalytics::class)->cohort($requester, $company, $report->cohort_days);
++            $csv .= 'cohort_days,'.$cohort['days']."\n";
++            $csv .= 'cohort_submitted,'.$cohort['submitted']."\n";
++            foreach ($cohort['reached'] as $stage => $count) {
++                $csv .= 'cohort_reached_'.$stage.','.$count."\n";
++            }
+             if (!Storage::disk('private')->put($path, $csv)) {
+                 throw new RuntimeException('Could not write report.');
+             }
+diff --git a/app/Listeners/BroadcastRecruitmentRefresh.php b/app/Listeners/BroadcastRecruitmentRefresh.php
+index 3fc8d79..e5649bc 100644
+--- a/app/Listeners/BroadcastRecruitmentRefresh.php
++++ b/app/Listeners/BroadcastRecruitmentRefresh.php
+@@ -8,6 +8,7 @@
+ use App\Events\JobClosed;
+ use App\Events\JobExpired;
+ use App\Events\JobPublished;
++use App\Events\JobModerationChanged;
+ use App\Events\RealtimeRefresh;
+ use App\Models\Job;
+ use App\Models\JobApplication;
+@@ -15,14 +16,19 @@
+ 
+ class BroadcastRecruitmentRefresh
+ {
+-    public function handle(ApplicationStatusChanged|ApplicationSubmitted|JobPublished|JobClosed|JobExpired $event): void
++    public function handle(ApplicationStatusChanged|ApplicationSubmitted|JobPublished|JobClosed|JobExpired|JobModerationChanged $event): void
+     {
+         if (config('broadcasting.default') !== 'reverb') {
+             return;
+         }
+         try {
+-            if ($event instanceof JobPublished || $event instanceof JobClosed || $event instanceof JobExpired) {
++            if ($event instanceof JobPublished || $event instanceof JobClosed || $event instanceof JobExpired || $event instanceof JobModerationChanged) {
+                 event(new RealtimeRefresh('catalogue'));
++                if ($event instanceof JobModerationChanged && $event->companyId
++                    && Job::withTrashed()->tenantResolved()->whereKey($event->jobId)
++                        ->where('company_id', $event->companyId)->exists()) {
++                    event(new RealtimeRefresh('recruitment', $event->companyId));
++                }
+                 return;
+             }
+             $application = JobApplication::whereKey($event->applicationId)->where('job_id', $event->jobId)->first();
+diff --git a/app/Listeners/InvalidateRecruitmentCache.php b/app/Listeners/InvalidateRecruitmentCache.php
+index d8c0f72..e36017f 100644
+--- a/app/Listeners/InvalidateRecruitmentCache.php
++++ b/app/Listeners/InvalidateRecruitmentCache.php
+@@ -7,15 +7,16 @@
+ use App\Events\JobClosed;
+ use App\Events\JobExpired;
+ use App\Events\JobPublished;
++use App\Events\JobModerationChanged;
+ use App\Services\RecruitmentCache;
+ 
+ final class InvalidateRecruitmentCache
+ {
+     // Discovered synchronous listener; all events originate in CommittedEvents.
+-    public function handle(JobPublished|JobClosed|JobExpired|ApplicationSubmitted|ApplicationStatusChanged $event): void
++    public function handle(JobPublished|JobClosed|JobExpired|JobModerationChanged|ApplicationSubmitted|ApplicationStatusChanged $event): void
+     {
+         $cache = app(RecruitmentCache::class);
+-        if ($event instanceof JobPublished || $event instanceof JobClosed || $event instanceof JobExpired) {
++        if ($event instanceof JobPublished || $event instanceof JobClosed || $event instanceof JobExpired || $event instanceof JobModerationChanged) {
+             $cache->invalidate('public:catalogue');
+             if ($event->companyId !== null) {
+                 $cache->invalidate('public:related:'.$event->companyId);
+diff --git a/app/Models/AuditEntry.php b/app/Models/AuditEntry.php
+new file mode 100644
+index 0000000..b2746df
+--- /dev/null
++++ b/app/Models/AuditEntry.php
+@@ -0,0 +1,23 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Model;
++use LogicException;
++
++class AuditEntry extends Model
++{
++    public $timestamps = false;
++    protected $guarded = ['*'];
++
++    protected function casts(): array
++    {
++        return ['metadata' => 'array', 'occurred_at' => 'immutable_datetime'];
++    }
++
++    protected static function booted(): void
++    {
++        static::updating(fn () => throw new LogicException('Audit records are append-only.'));
++        static::deleting(fn () => throw new LogicException('Audit records are append-only.'));
++    }
++}
+diff --git a/app/Models/Company.php b/app/Models/Company.php
+index 31c5c6e..5d94211 100644
+--- a/app/Models/Company.php
++++ b/app/Models/Company.php
+@@ -17,6 +17,11 @@ class Company extends Model
+     
+     protected $fillable = ['name', 'slug', 'website', 'description'];
+ 
++    protected function casts(): array
++    {
++        return ['verified_at' => 'immutable_datetime', 'verification_revision' => 'integer'];
++    }
++
+     public function invitations(): HasMany
+     {
+         return $this->hasMany(CompanyInvitation::class);
+diff --git a/app/Models/Job.php b/app/Models/Job.php
+index ed382f3..e31b257 100644
+--- a/app/Models/Job.php
++++ b/app/Models/Job.php
+@@ -30,6 +30,8 @@ class Job extends Model
+ 
+     protected $attributes = ['status' => 'draft'];
+ 
++    protected $hidden = ['moderation_reason', 'moderated_by'];
++
+     protected $fillable = ["title", "location", "salary", "description", "experience", "category"];
+ 
+     public static array $categories = ["IT", "Finance", "Sales", "Marketing"]; 
+@@ -40,6 +42,8 @@ protected function casts(): array
+         return [
+             'experience' => ExperienceLevel::class,
+             'status' => JobStatus::class,
++            'moderation_blocked_at' => 'immutable_datetime',
++            'moderation_revision' => 'integer',
+             'submitted_at' => 'immutable_datetime',
+             'reviewed_at' => 'immutable_datetime',
+             'scheduled_publish_at' => 'immutable_datetime',
+@@ -141,6 +145,7 @@ public function scopePubliclyVisible(Builder $query, ?CarbonInterface $at = null
+ 
+         return $query->tenantResolved()
+             ->whereNull('job_listings.deleted_at')
++            ->whereNull('job_listings.moderation_blocked_at')
+             ->where('job_listings.status', JobStatus::Published->value)
+             ->whereNotNull('job_listings.published_at')
+             ->where('job_listings.published_at', '<=', $at)
+@@ -191,7 +196,7 @@ public function scopeCardColumns(Builder $query): Builder
+             'job_listings.location_id', 'job_listings.salary_min', 'job_listings.salary_max',
+             'job_listings.currency', 'job_listings.salary_period', 'job_listings.work_arrangement', 'job_listings.employment_type',
+             'job_listings.created_at', 'job_listings.deleted_at',
+-            'job_listings.status', 'job_listings.published_at', 'job_listings.closed_at', 'job_listings.expires_at',
++            'job_listings.moderation_blocked_at', 'job_listings.status', 'job_listings.published_at', 'job_listings.closed_at', 'job_listings.expires_at',
+         ]);
+     }
+ 
+diff --git a/app/Models/JobReport.php b/app/Models/JobReport.php
+new file mode 100644
+index 0000000..24aa9ea
+--- /dev/null
++++ b/app/Models/JobReport.php
+@@ -0,0 +1,17 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++
++class JobReport extends Model
++{
++    protected $guarded = ['*'];
++    public const REASONS = ['fraud', 'misleading', 'discrimination', 'spam', 'other'];
++
++    public function job(): BelongsTo
++    {
++        return $this->belongsTo(Job::class)->withTrashed();
++    }
++}
+diff --git a/app/Models/RecruitmentReport.php b/app/Models/RecruitmentReport.php
+index 5026dc0..fe213bf 100644
+--- a/app/Models/RecruitmentReport.php
++++ b/app/Models/RecruitmentReport.php
+@@ -12,7 +12,7 @@ class RecruitmentReport extends Model
+ 
+     protected function casts(): array
+     {
+-        return ['completed_at' => 'immutable_datetime'];
++        return ['completed_at' => 'immutable_datetime', 'cohort_days' => 'integer'];
+     }
+ 
+     public function company(): BelongsTo
+diff --git a/app/Policies/JobPolicy.php b/app/Policies/JobPolicy.php
+index 0b9ca20..1c6a6b3 100644
+--- a/app/Policies/JobPolicy.php
++++ b/app/Policies/JobPolicy.php
+@@ -53,7 +53,7 @@ private function recruits(User $user, Job $job): bool {
+      */
+     public function update(User $user, job $job): bool | Response 
+     {
+-        if ($job->trashed() || !$this->recruits($user, $job)) {
++        if ($job->trashed() || $job->moderation_blocked_at || !$this->recruits($user, $job)) {
+             return false;
+         }
+         // Freeze content during review and scheduling; recruiters cannot bypass
+@@ -105,7 +105,7 @@ public function submitApplication(User $user, Job $job): bool
+ 
+     public function submitForApproval(User $user, Job $job): bool
+     {
+-        return !$job->trashed() && $this->recruits($user, $job);
++        return !$job->trashed() && !$job->moderation_blocked_at && $this->recruits($user, $job);
+     }
+ 
+     public function publish(User $user, Job $job): bool
+@@ -120,7 +120,7 @@ public function publish(User $user, Job $job): bool
+ 
+     public function duplicate(User $user, Job $job): bool
+     {
+-        return $this->recruits($user, $job);
++        return !$job->moderation_blocked_at && $this->recruits($user, $job);
+     }
+ 
+     public function close(User $user, Job $job): bool
+diff --git a/app/Services/AuditTrail.php b/app/Services/AuditTrail.php
+new file mode 100644
+index 0000000..fb8f1c9
+--- /dev/null
++++ b/app/Services/AuditTrail.php
+@@ -0,0 +1,29 @@
++<?php
++
++namespace App\Services;
++
++use App\Models\AuditEntry;
++use App\Models\User;
++use Illuminate\Support\Facades\DB;
++use LogicException;
++use RuntimeException;
++
++final class AuditTrail
++{
++    // Audited mutations and their audit row commit or roll back together.
++    // Metadata is constructed by trusted callers, never copied from requests.
++    public static function record(?User $actor, ?int $companyId, string $action, string $subjectType, int|string $subjectId, array $metadata = [], string $visibility = 'company'): void
++    {
++        if (DB::transactionLevel() < 1) {
++            throw new LogicException('Audit writes require the business transaction.');
++        }
++        $entry = new AuditEntry;
++        if (!$entry->forceFill([
++            'company_id' => $companyId, 'actor_id' => $actor?->id,
++            'visibility' => $visibility, 'action' => $action, 'subject_type' => $subjectType,
++            'subject_id' => (string) $subjectId, 'metadata' => $metadata ?: null, 'occurred_at' => now(),
++        ])->saveOrFail()) {
++            throw new RuntimeException('Could not persist audit entry.');
++        }
++    }
++}
+diff --git a/app/Services/RecruitmentAnalytics.php b/app/Services/RecruitmentAnalytics.php
+new file mode 100644
+index 0000000..eb38724
+--- /dev/null
++++ b/app/Services/RecruitmentAnalytics.php
+@@ -0,0 +1,38 @@
++<?php
++
++namespace App\Services;
++
++use App\Enums\ApplicationStatus;
++use App\Models\ApplicationStatusHistory;
++use App\Models\Company;
++use App\Models\User;
++use Illuminate\Support\Facades\Gate;
++
++final class RecruitmentAnalytics
++{
++    public const WINDOWS = [7, 30, 90];
++
++    public function cohort(User $actor, Company $company, int $days = 30): array
++    {
++        Gate::forUser($actor)->authorize('viewRecruitment', $company);
++        abort_unless(in_array($days, self::WINDOWS, true), 422);
++        $asOf = now();
++        $cohort = $company->jobApplications()
++            ->whereBetween('job_applications.created_at', [$asOf->copy()->subDays($days), $asOf]);
++        $submitted = (clone $cohort)->count();
++        $reached = ApplicationStatusHistory::query()
++            ->whereIn('job_application_id', (clone $cohort)->select('job_applications.id')->getQuery())
++            ->where('occurred_at', '<=', $asOf)
++            ->selectRaw('to_status, COUNT(DISTINCT job_application_id) AS total')
++            ->groupBy('to_status')->pluck('total', 'to_status');
++        $stages = [];
++        foreach (ApplicationStatus::cases() as $status) {
++            $stages[$status->value] = $status === ApplicationStatus::Applied
++                ? $submitted : (int) ($reached[$status->value] ?? 0);
++        }
++        return [
++            'days' => $days, 'submitted' => $submitted, 'reached' => $stages,
++            'hire_rate' => $submitted ? round(100 * $stages[ApplicationStatus::Hired->value] / $submitted, 2) : null,
++        ];
++    }
++}
+diff --git a/database/migrations/2026_12_27_160000_add_platform_moderation_and_audit.php b/database/migrations/2026_12_27_160000_add_platform_moderation_and_audit.php
+new file mode 100644
+index 0000000..f4cabf6
+--- /dev/null
++++ b/database/migrations/2026_12_27_160000_add_platform_moderation_and_audit.php
+@@ -0,0 +1,63 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::table('companies', function (Blueprint $table) {
++            $table->dateTime('verified_at')->nullable();
++            $table->foreignId('verified_by')->nullable()->constrained('users')->nullOnDelete();
++            $table->unsignedInteger('verification_revision')->default(1);
++            $table->index(['verified_at', 'id']);
++        });
++        Schema::table('job_listings', function (Blueprint $table) {
++            $table->dateTime('moderation_blocked_at')->nullable();
++            $table->foreignId('moderated_by')->nullable()->constrained('users')->nullOnDelete();
++            $table->string('moderation_reason', 500)->nullable();
++            $table->unsignedInteger('moderation_revision')->default(1);
++            $table->index(['moderation_blocked_at', 'id']);
++        });
++        Schema::create('job_reports', function (Blueprint $table) {
++            $table->id();
++            $table->foreignId('job_id')->constrained('job_listings')->restrictOnDelete();
++            $table->foreignId('reporter_id')->constrained('users')->restrictOnDelete();
++            $table->string('reason', 30);
++            $table->string('details', 1000)->nullable();
++            $table->string('status', 20)->default('open');
++            $table->foreignId('resolved_by')->nullable()->constrained('users')->nullOnDelete();
++            $table->dateTime('resolved_at')->nullable();
++            $table->string('resolution', 500)->nullable();
++            $table->timestamps();
++            $table->unique(['job_id', 'reporter_id']);
++            $table->index(['status', 'id']);
++        });
++        Schema::create('audit_entries', function (Blueprint $table) {
++            $table->id();
++            $table->foreignId('company_id')->nullable()->constrained()->restrictOnDelete();
++            $table->foreignId('actor_id')->nullable()->constrained('users')->nullOnDelete();
++            $table->string('visibility', 16);
++            $table->string('action', 60);
++            $table->string('subject_type', 40);
++            $table->string('subject_id', 64);
++            $table->json('metadata')->nullable();
++            $table->dateTime('occurred_at');
++            $table->index(['company_id', 'visibility', 'id']);
++            $table->index(['visibility', 'id']);
++        });
++        Schema::table('recruitment_reports', function (Blueprint $table) {
++            $table->unsignedSmallInteger('cohort_days')->default(30);
++        });
++        Schema::table('application_status_histories', function (Blueprint $table) {
++            $table->index(['job_application_id', 'to_status', 'occurred_at'], 'jp_history_cohort_idx');
++        });
++    }
++
++    public function down(): void
++    {
++        throw new RuntimeException('Moderation and audit history are forward-only; use a reviewed backup restore/forward repair.');
++    }
++};
+diff --git a/docs/phase-6/phase-6-task-7-administration-analytics.md b/docs/phase-6/phase-6-task-7-administration-analytics.md
+new file mode 100644
+index 0000000..15b9433
+--- /dev/null
++++ b/docs/phase-6/phase-6-task-7-administration-analytics.md
+@@ -0,0 +1,28 @@
++# Phase 6 — Task 7: Administration and analytics
++
++## Rollout
++
++Back up the database and pause HTTP writers and queue/scheduler workers while applying the forward-only migration. Deploy the code and migration together, clear/rebuild cached configuration/routes as appropriate, and restart existing queue workers. No new queue, storage disk, scheduler or billing integration is required.
++
++```sh
++php artisan migrate
++php artisan optimize:clear
++php artisan queue:restart
++php artisan test --filter=AdministrationAnalyticsTest
++php artisan test
++```
++
++Grant a verified platform operator using the existing trusted command (dry run first):
++`php artisan users:platform-admin USER_ID`, then repeat with `--apply`.
++Platform administration is not company membership.
++
++## Workflows
++
++- Platform admin: `/platform-admin` → companies, job moderation, job reports and audit. Verified users can report publicly visible jobs once each. Resolving a report never automatically hides a job.
++- Company verification is manual and not a publication prerequisite. Changing name or website clears verification and invalidates stale verification forms; editing a description does not. Public job details display the verification badge.
++- A platform hold is independent of the job lifecycle. It hides public search/related results and denies new applications, edits, approval and duplication; existing applications/interviews stay available to authorized participants. Archived or draft jobs never become published just by releasing a hold. Due scheduled jobs remain held until release and the next scheduler pass, subject to expiry and live approval. The recruiter sees a generic hold indicator, not confidential evidence.
++- Activity history combines tenant-scoped audit events with existing application/interview histories; it does not duplicate these histories or reveal note bodies/evaluation contents. Platform-only evidence and reporter identity never appear in tenant activity. Audit inserts share the business transaction, and ordinary model updates/deletes are rejected; database operators still require separate operational controls. No historic events are invented.
++- Dashboard retains current all-time counts and introduces 7/30/90-day rolling application cohorts. Each stage counts distinct applications submitted in the window that reached that status in recorded history by calculation time, including archived jobs. Applied is the cohort denominator; hire conversion is hired/submitted, N/A for empty cohorts. Rejected/withdrawn may overlap previously reached stages; stage totals are not additive. Historical data only reflects recorded transitions.
++- CSV reports use the existing private disk, queue, retry/cleanup and requester-only live authorization. Existing all-time rows remain; cohort window, submitted and reached-status counts are appended (hire rate can be derived). The cohort is calculated at generation time, not request time. Reports contain aggregates, not personal data. The previous JSON API remains the default; dashboard's report form opts into redirect handling.
++
++No billing or subscriptions added.
+diff --git a/resources/views/company/activity.blade.php b/resources/views/company/activity.blade.php
+new file mode 100644
+index 0000000..4156472
+--- /dev/null
++++ b/resources/views/company/activity.blade.php
+@@ -0,0 +1,20 @@
++<x-layout>
++    <a class="underline" href="{{ route('recruiter-dashboard.show', $company) }}">Back to dashboard</a>
++    <h1 class="my-4 text-xl font-semibold">{{ $company->name }} — Activity history</h1>
++    <h2 class="mb-2 font-semibold">Company audit trail</h2>
++    @include('company.audit-entries')
++    <h2 class="my-4 font-semibold">Application transitions</h2>
++    @forelse($applications as $entry)
++        <p class="mb-2 text-sm">Application #{{ $entry->job_application_id }} · {{ $entry->from_status?->label() ?? 'New' }} → {{ $entry->to_status->label() }} · Actor #{{ $entry->actor_id ?? 'system' }} · {{ $entry->occurred_at }} UTC</p>
++    @empty
++        <p>No application transitions.</p>
++    @endforelse
++    {{ $applications->links() }}
++    <h2 class="my-4 font-semibold">Interview history</h2>
++    @forelse($interviews as $entry)
++        <p class="mb-2 text-sm">Interview #{{ $entry->interview_id }} · {{ $entry->action }} · Revision {{ $entry->revision }} · Actor #{{ $entry->actor_id ?? 'system' }} · {{ $entry->occurred_at }} UTC</p>
++    @empty
++        <p>No interview activity.</p>
++    @endforelse
++    {{ $interviews->links() }}
++</x-layout>
+diff --git a/resources/views/company/audit-entries.blade.php b/resources/views/company/audit-entries.blade.php
+new file mode 100644
+index 0000000..ae1f38c
+--- /dev/null
++++ b/resources/views/company/audit-entries.blade.php
+@@ -0,0 +1,12 @@
++@forelse($entries as $entry)
++    <x-card class="mb-2">
++        <p class="font-semibold">{{ $entry->action }} · {{ $entry->subject_type }} #{{ $entry->subject_id }}</p>
++        <p class="text-sm">Company {{ $entry->company_id ?? '—' }} · Actor {{ $entry->actor_id ?? 'system/operator' }} · {{ $entry->occurred_at->format('Y-m-d H:i:s') }} UTC</p>
++        @if($entry->metadata)
++            <p class="text-sm whitespace-pre-wrap break-words">{{ json_encode($entry->metadata, JSON_UNESCAPED_UNICODE) }}</p>
++        @endif
++    </x-card>
++@empty
++    <p>No recorded audit entries.</p>
++@endforelse
++{{ $entries->links() }}
+diff --git a/resources/views/company/dashboard.blade.php b/resources/views/company/dashboard.blade.php
+index 547b4a4..2d98622 100644
+--- a/resources/views/company/dashboard.blade.php
++++ b/resources/views/company/dashboard.blade.php
+@@ -5,6 +5,7 @@
+     <div class="mb-5 flex flex-wrap items-center justify-between gap-2">
+         <div>
+             <h1 class="text-xl font-semibold">{{ $company->name }} — Recruitment dashboard</h1>
++            <p class="text-sm">{{ $company->verified_at ? 'Verified company' : 'Company not verified' }}</p>
+             <a class="text-sm text-indigo-700 underline" href="{{ route('recruiting-companies.index') }}">Switch company</a>
+         </div>
+         <x-link-button :href="route('employer-job-post.index', ['company_id' => $company->id])">Manage jobs</x-link-button>
+@@ -22,6 +23,29 @@
+             @endforeach
+         </ul>
+     </x-card>
++    <x-card class="mb-4">
++        <div class="flex flex-wrap gap-3 text-sm">
++            <a class="underline" href="{{ route('recruiter-activity.index', $company) }}">Activity history</a>
++            <a class="underline" href="{{ route('recruitment-reports.index', $company) }}">CSV reports</a>
++        </div>
++        <h2 class="mt-4 font-semibold">Application conversion</h2>
++        <p class="text-sm">Applications submitted within the selected window, and distinct applications that have ever reached each status.</p>
++        <form method="GET" class="my-3 flex items-center gap-2">
++            <label for="days">Window</label>
++            <select id="days" name="days" class="rounded border p-2">
++                @foreach([7,30,90] as $days)
++                    <option value="{{ $days }}" @selected($cohort['days'] === $days)>{{ $days }} days</option>
++                @endforeach
++            </select>
++            <button class="rounded border px-3 py-2">Apply</button>
++        </form>
++        <p class="font-medium">Submitted: {{ $cohort['submitted'] }} · Hire conversion: {{ $cohort['hire_rate'] === null ? 'N/A' : $cohort['hire_rate'].'%' }}</p>
++        <ul class="mt-2 grid grid-cols-2 gap-2 text-sm">
++            @foreach(\App\Enums\ApplicationStatus::cases() as $state)
++                <li>{{ $state->label() }}: {{ $cohort['reached'][$state->value] }}</li>
++            @endforeach
++        </ul>
++    </x-card>
+     @can('manageRecruiters', $company)
+         <x-card class="mb-4">
+             <div class="flex flex-wrap gap-2">
+diff --git a/resources/views/company/reports.blade.php b/resources/views/company/reports.blade.php
+new file mode 100644
+index 0000000..36a569a
+--- /dev/null
++++ b/resources/views/company/reports.blade.php
+@@ -0,0 +1,30 @@
++<x-layout>
++    <a class="underline" href="{{ route('recruiter-dashboard.show', $company) }}">Back to dashboard</a>
++    <h1 class="my-4 text-xl font-semibold">{{ $company->name }} — CSV reports</h1>
++    @include('discovery.errors')
++    @if(session('success')) <p class="mb-3">{{ session('success') }}</p> @endif
++    @if(session('error')) <p class="mb-3 text-red-700">{{ session('error') }}</p> @endif
++    <form method="POST" action="{{ route('recruitment-reports.store', $company) }}" class="mb-4 flex items-center gap-2">
++        @csrf
++        <input type="hidden" name="web" value="1">
++        <label for="days">Cohort window</label>
++        <select id="days" name="days" class="rounded border p-2">
++            @foreach([7,30,90] as $days)
++                <option value="{{ $days }}" @selected($days === 30)>{{ $days }} days</option>
++            @endforeach
++        </select>
++        <button class="rounded bg-indigo-700 px-3 py-2 text-white">Request CSV</button>
++    </form>
++    <a href="{{ route('recruitment-reports.index', $company) }}" class="underline">Refresh status</a>
++    @forelse($reports as $report)
++        <x-card class="my-2">
++            <p>Report #{{ $report->id }} · {{ $report->cohort_days }} days · {{ ucfirst($report->status) }}</p>
++            @if($report->status === 'completed')
++                <a class="underline" href="{{ route('recruitment-reports.download', $report) }}">Download CSV</a>
++            @endif
++        </x-card>
++    @empty
++        <p class="mt-3">No reports requested.</p>
++    @endforelse
++    {{ $reports->links() }}
++</x-layout>
+diff --git a/resources/views/employer_job_post/index.blade.php b/resources/views/employer_job_post/index.blade.php
+index dc5db42..8d69226 100644
+--- a/resources/views/employer_job_post/index.blade.php
++++ b/resources/views/employer_job_post/index.blade.php
+@@ -63,7 +63,7 @@
+         <x-job-card :$job>
+ 
+             <div class="mb-3 text-sm font-semibold">
+-                {{ $job->effectiveStatus()->label() }}{{ $job->trashed() ? ' · Archived' : '' }}
++                {{ $job->effectiveStatus()->label() }}{{ $job->trashed() ? ' · Archived' : '' }}{{ $job->moderation_blocked_at ? ' · Platform hold' : '' }}
+             </div>
+             @if($job->published_at)
+                 <p class="text-xs text-slate-500">Published {{ $job->published_at->format('Y-m-d H:i') }} UTC</p>
+diff --git a/resources/views/jobs/show.blade.php b/resources/views/jobs/show.blade.php
+index df7eae1..45f0d6a 100644
+--- a/resources/views/jobs/show.blade.php
++++ b/resources/views/jobs/show.blade.php
+@@ -1,4 +1,8 @@
+ <x-layout>
++    @include('discovery.errors')
++    @if($job->company->verified_at)
++        <p class="mb-2 text-sm font-medium text-green-700">Company identity reviewed by platform</p>
++    @endif
+     @if($job->skills->isNotEmpty())
+         <p class="mb-3 text-sm">Required skills: {{ $job->skills->pluck('name')->join(', ') }}</p>
+     @endif
+@@ -29,6 +33,23 @@
+                     @if($isSaved) @method('DELETE') @endif
+                     <x-button>{{ $isSaved ? 'Remove saved job' : 'Save job' }}</x-button>
+                 </form>
++                <details class="mt-4">
++                    <summary class="cursor-pointer text-sm underline">Report this job</summary>
++                    <form method="POST" action="{{ route('jobs.report', $job) }}" class="mt-2 space-y-2">
++                        @csrf
++                        <label class="block text-sm">Reason
++                            <select name="reason" required class="block rounded border-slate-300">
++                                @foreach(\App\Models\JobReport::REASONS as $reason)
++                                    <option value="{{ $reason }}">{{ ucfirst($reason) }}</option>
++                                @endforeach
++                            </select>
++                        </label>
++                        <label class="block text-sm">Additional details (optional)
++                            <textarea name="details" maxlength="1000" class="block w-full rounded border-slate-300"></textarea>
++                        </label>
++                        <x-button>Submit report</x-button>
++                    </form>
++                </details>
+             @endif
+         @endauth
+     </x-job-card>
+diff --git a/resources/views/platform-admin/audit.blade.php b/resources/views/platform-admin/audit.blade.php
+new file mode 100644
+index 0000000..f8e23a8
+--- /dev/null
++++ b/resources/views/platform-admin/audit.blade.php
+@@ -0,0 +1,12 @@
++<x-layout>
++    @include('platform-admin.nav')
++    <h1 class="mb-4 text-xl font-semibold">Audit history</h1>
++    <form method="GET" class="mb-3 flex flex-wrap gap-2">
++        <input type="number" min="1" name="company_id" class="rounded border-slate-300" placeholder="Company ID" value="{{ is_scalar(request('company_id')) ? request('company_id') : '' }}">
++        <select name="visibility" class="rounded border-slate-300">
++            <option value="">All</option><option @selected(request('visibility') === 'company') value="company">Company</option><option @selected(request('visibility') === 'platform') value="platform">Platform</option>
++        </select>
++        <x-button>Filter</x-button>
++    </form>
++    @include('company.audit-entries')
++</x-layout>
+diff --git a/resources/views/platform-admin/companies.blade.php b/resources/views/platform-admin/companies.blade.php
+new file mode 100644
+index 0000000..2db0232
+--- /dev/null
++++ b/resources/views/platform-admin/companies.blade.php
+@@ -0,0 +1,29 @@
++<x-layout>
++    @include('platform-admin.nav')
++    <h1 class="mb-4 text-xl font-semibold">Company verification</h1>
++    <form method="GET" class="mb-4 flex flex-wrap gap-2">
++        <input class="rounded border-slate-300" name="search" maxlength="100" placeholder="Company name" value="{{ is_string(request('search')) ? request('search') : '' }}">
++        <select name="verification" class="rounded border-slate-300">
++            <option value="">All</option>
++            <option value="verified" @selected(request('verification') === 'verified')>Verified</option>
++            <option value="unverified" @selected(request('verification') === 'unverified')>Unverified</option>
++        </select>
++        <x-button>Filter</x-button>
++    </form>
++    @forelse($companies as $company)
++        <x-card class="mb-3">
++            <h2 class="font-semibold">{{ $company->name }}</h2>
++            <p class="break-all text-sm">{{ $company->website ?? 'No website' }}</p>
++            <p class="text-sm">{{ $company->verified_at ? 'Verified' : 'Unverified' }}</p>
++            <form method="POST" action="{{ route('platform-admin.verify', $company) }}" class="mt-2">
++                @csrf @method('PATCH')
++                <input type="hidden" name="revision" value="{{ $company->verification_revision }}">
++                <input type="hidden" name="verified" value="{{ $company->verified_at ? 0 : 1 }}">
++                <x-button>{{ $company->verified_at ? 'Revoke verification' : 'Mark verified after review' }}</x-button>
++            </form>
++        </x-card>
++    @empty
++        <p>No matching companies.</p>
++    @endforelse
++    {{ $companies->links() }}
++</x-layout>
+diff --git a/resources/views/platform-admin/index.blade.php b/resources/views/platform-admin/index.blade.php
+index 178cea0..e4b0817 100644
+--- a/resources/views/platform-admin/index.blade.php
++++ b/resources/views/platform-admin/index.blade.php
+@@ -1,4 +1,5 @@
+ <x-layout>
++    @include('platform-admin.nav')
+     <h1 class="mb-4 text-2xl font-semibold">Platform administration</h1>
+     <dl class="grid grid-cols-2 gap-4">
+         <div class="rounded bg-white p-4">
+@@ -9,5 +10,8 @@
+             <dt>Companies</dt>
+             <dd class="text-2xl font-semibold">{{ $companyCount }}</dd>
+         </div>
++        <div class="rounded bg-white p-4"><dt>Verified companies</dt><dd class="text-2xl">{{ $verifiedCompanies }}</dd></div>
++        <div class="rounded bg-white p-4"><dt>Jobs on moderation hold</dt><dd class="text-2xl">{{ $heldJobs }}</dd></div>
++        <div class="rounded bg-white p-4"><dt>Open reports</dt><dd class="text-2xl">{{ $openReports }}</dd></div>
+     </dl>
+ </x-layout>
+\ No newline at end of file
+diff --git a/resources/views/platform-admin/job.blade.php b/resources/views/platform-admin/job.blade.php
+new file mode 100644
+index 0000000..9fd3778
+--- /dev/null
++++ b/resources/views/platform-admin/job.blade.php
+@@ -0,0 +1,42 @@
++<x-layout>
++    @include('platform-admin.nav')
++    <h1 class="mb-3 text-xl font-semibold">{{ $job->title }}</h1>
++    <x-card class="mb-4">
++        <p>{{ $job->company?->name ?? 'Unresolved company' }} · {{ $job->status->label() }}{{ $job->trashed() ? ' · Archived' : '' }}</p>
++        <p class="my-3 whitespace-pre-wrap break-words">{{ $job->description }}</p>
++        <p class="text-sm">{{ $job->location }} · {{ $job->compensationLabel() }}</p>
++        <p class="mt-3 font-semibold">{{ $job->moderation_blocked_at ? 'On moderation hold' : 'Not on hold' }}</p>
++        @if($job->moderation_reason)<p class="mt-1 break-words text-sm">{{ $job->moderation_reason }}</p>@endif
++        <form method="POST" action="{{ route('platform-admin.hold', $job) }}" class="mt-3 space-y-2">
++            @csrf @method('PATCH')
++            <input type="hidden" name="revision" value="{{ $job->moderation_revision }}">
++            <input type="hidden" name="blocked" value="{{ $job->moderation_blocked_at ? 0 : 1 }}">
++            <label class="block text-sm">Decision reason
++                <textarea name="reason" required maxlength="500" class="block w-full rounded border-slate-300"></textarea>
++            </label>
++            <x-button>{{ $job->moderation_blocked_at ? 'Release hold' : 'Hide listing' }}</x-button>
++        </form>
++    </x-card>
++    <h2 class="mb-3 font-semibold">Job reports</h2>
++    @forelse($reports as $report)
++        <x-card class="mb-3">
++            <p>Report #{{ $report->id }} · {{ ucfirst($report->reason) }} · {{ ucfirst($report->status) }}</p>
++            <p class="text-sm whitespace-pre-wrap break-words">{{ $report->details }}</p>
++            @if($report->status === 'open')
++                <form method="POST" action="{{ route('platform-admin.resolve', $report) }}" class="mt-3 space-y-2">
++                    @csrf @method('PATCH')
++                    <select name="status" class="rounded border-slate-300"><option value="resolved">Resolved</option><option value="dismissed">Dismissed</option></select>
++                    <label class="block text-sm">Resolution
++                        <textarea name="resolution" required maxlength="500" class="block w-full rounded border-slate-300"></textarea>
++                    </label>
++                    <x-button>Record decision</x-button>
++                </form>
++            @else
++                <p class="text-sm break-words">{{ $report->resolution }}</p>
++            @endif
++        </x-card>
++    @empty
++        <p>No reports.</p>
++    @endforelse
++    {{ $reports->links() }}
++</x-layout>
+diff --git a/resources/views/platform-admin/jobs.blade.php b/resources/views/platform-admin/jobs.blade.php
+new file mode 100644
+index 0000000..fd4dc67
+--- /dev/null
++++ b/resources/views/platform-admin/jobs.blade.php
+@@ -0,0 +1,23 @@
++<x-layout>
++    @include('platform-admin.nav')
++    <h1 class="mb-4 text-xl font-semibold">Job moderation</h1>
++    <form method="GET" class="mb-4 flex flex-wrap gap-2">
++        <input name="search" maxlength="100" placeholder="Job title" class="rounded border-slate-300" value="{{ is_string(request('search')) ? request('search') : '' }}">
++        <select name="hold" class="rounded border-slate-300">
++            <option value="">All</option>
++            <option value="held" @selected(request('hold') === 'held')>On hold</option>
++            <option value="clear" @selected(request('hold') === 'clear')>Not held</option>
++        </select>
++        <x-button>Filter</x-button>
++    </form>
++    @forelse($jobs as $job)
++        <x-card class="mb-3">
++            <h2 class="font-semibold">{{ $job->title }}</h2>
++            <p class="text-sm">{{ $job->company?->name ?? 'Unresolved company' }} · {{ $job->status->label() }}{{ $job->trashed() ? ' · Archived' : '' }}{{ $job->moderation_blocked_at ? ' · Moderation hold' : '' }}</p>
++            <a class="underline text-indigo-700" href="{{ route('platform-admin.job', $job) }}">Review listing</a>
++        </x-card>
++    @empty
++        <p>No matching jobs.</p>
++    @endforelse
++    {{ $jobs->links() }}
++</x-layout>
+diff --git a/resources/views/platform-admin/nav.blade.php b/resources/views/platform-admin/nav.blade.php
+new file mode 100644
+index 0000000..5db781f
+--- /dev/null
++++ b/resources/views/platform-admin/nav.blade.php
+@@ -0,0 +1,8 @@
++<nav class="mb-4 flex flex-wrap gap-4 text-sm">
++    <a class="underline" href="{{ route('platform-admin.index') }}">Overview</a>
++    <a class="underline" href="{{ route('platform-admin.companies') }}">Companies</a>
++    <a class="underline" href="{{ route('platform-admin.jobs') }}">Jobs</a>
++    <a class="underline" href="{{ route('platform-admin.reports') }}">Reports</a>
++    <a class="underline" href="{{ route('platform-admin.audit') }}">Audit history</a>
++</nav>
++@include('discovery.errors')
+diff --git a/resources/views/platform-admin/reports.blade.php b/resources/views/platform-admin/reports.blade.php
+new file mode 100644
+index 0000000..32b4ff2
+--- /dev/null
++++ b/resources/views/platform-admin/reports.blade.php
+@@ -0,0 +1,22 @@
++<x-layout>
++    @include('platform-admin.nav')
++    <h1 class="mb-4 text-xl font-semibold">Reported jobs</h1>
++    <form method="GET" class="mb-4 flex gap-2">
++        <select name="status" class="rounded border-slate-300">
++            @foreach(['open', 'resolved', 'dismissed', 'all'] as $option)
++                <option value="{{ $option }}" @selected($status === $option)>{{ ucfirst($option) }}</option>
++            @endforeach
++        </select>
++        <x-button>Filter</x-button>
++    </form>
++    @forelse($reports as $report)
++        <x-card class="mb-2">
++            <p class="font-semibold">{{ $report->job?->title ?? 'Job unavailable' }}</p>
++            <p class="text-sm">#{{ $report->id }} · {{ ucfirst($report->reason) }} · {{ ucfirst($report->status) }}</p>
++            <a class="underline text-indigo-700" href="{{ route('platform-admin.job', $report->job_id) }}">Review report and job</a>
++        </x-card>
++    @empty
++        <p>No matching reports.</p>
++    @endforelse
++    {{ $reports->links() }}
++</x-layout>
+diff --git a/routes/web.php b/routes/web.php
+index 88ea7f0..11caa4d 100644
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -123,10 +123,22 @@
+         Route::get('my-company-invitations', [CompanyInvitationController::class, 'inbox'])->name('my-company-invitations.index');
+         Route::post('my-company-invitations/{invitation}/accept', [CompanyInvitationController::class, 'accept'])
+             ->whereNumber('invitation')->middleware('throttle:20,1')->name('my-company-invitations.accept');
++        Route::get('companies/{company}/activity', \App\Http\Controllers\RecruiterActivityController::class)->name('recruiter-activity.index');
+         Route::get('companies/{company}/dashboard', RecruiterDashboardController::class)->name('recruiter-dashboard.show');
+ 
+-        Route::get('platform-admin', \App\Http\Controllers\PlatformAdminController::class)
+-            ->middleware('can:access-platform-admin')->name('platform-admin.index');
++        Route::post('jobs/{job}/report', [\App\Http\Controllers\JobReportController::class, 'store'])
++            ->middleware('throttle:5,1')->name('jobs.report');
++        Route::middleware('can:access-platform-admin')->prefix('platform-admin')->name('platform-admin.')->group(function () {
++            Route::get('/', \App\Http\Controllers\PlatformAdminController::class)->name('index');
++            Route::get('companies', [\App\Http\Controllers\PlatformModerationController::class, 'companies'])->name('companies');
++            Route::patch('companies/{company}/verification', [\App\Http\Controllers\PlatformModerationController::class, 'verify'])->middleware('throttle:30,1')->name('verify');
++            Route::get('jobs', [\App\Http\Controllers\PlatformModerationController::class, 'jobs'])->name('jobs');
++            Route::get('jobs/{job}', [\App\Http\Controllers\PlatformModerationController::class, 'job'])->withTrashed()->name('job');
++            Route::patch('jobs/{job}/hold', [\App\Http\Controllers\PlatformModerationController::class, 'hold'])->withTrashed()->middleware('throttle:30,1')->name('hold');
++            Route::get('reports', [\App\Http\Controllers\PlatformModerationController::class, 'reports'])->name('reports');
++            Route::patch('reports/{report}', [\App\Http\Controllers\PlatformModerationController::class, 'resolve'])->middleware('throttle:30,1')->name('resolve');
++            Route::get('audit', [\App\Http\Controllers\PlatformModerationController::class, 'audit'])->name('audit');
++        });
+         Route::resource("job.application", JobApplicationController::class)->only("create", "store");
+ 
+         Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy");
+@@ -159,6 +171,7 @@
+             ->middleware('throttle:60,1')->name('job-applications.status.update');
+         Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
+ 
++        Route::get('companies/{company}/recruitment-reports', [RecruitmentReportController::class, 'index'])->name('recruitment-reports.index');
+         Route::post('companies/{company}/recruitment-reports', [RecruitmentReportController::class, 'store'])
+             ->middleware('throttle:5,1')->name('recruitment-reports.store');
+         Route::get('recruitment-reports/{report}', [RecruitmentReportController::class, 'show'])
+diff --git a/tests/Feature/AdministrationAnalyticsTest.php b/tests/Feature/AdministrationAnalyticsTest.php
+new file mode 100644
+index 0000000..2a83c09
+--- /dev/null
++++ b/tests/Feature/AdministrationAnalyticsTest.php
+@@ -0,0 +1,189 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Actions\JobLifecycle;
++use App\Actions\ModeratePlatform;
++use App\Enums\ApplicationStatus;
++use App\Enums\JobStatus;
++use App\Jobs\GenerateRecruitmentReport;
++use App\Models\AuditEntry;
++use App\Models\Company;
++use App\Models\Job;
++use App\Models\JobApplication;
++use App\Models\JobReport;
++use App\Models\RecruitmentReport;
++use App\Models\User;
++use App\Services\CompanyRecruitmentQueries;
++use App\Services\PublicJobCatalogue;
++use App\Services\RecruitmentAnalytics;
++use Illuminate\Support\Facades\Queue;
++use Illuminate\Support\Facades\Storage;
++use Tests\Concerns\FreshDatabase;
++use Tests\TestCase;
++
++class AdministrationAnalyticsTest extends TestCase
++{
++    use FreshDatabase;
++
++    private function member(Company $company, string $role = 'owner'): User
++    {
++        $user = User::factory()->create();
++        $company->users()->attach($user->id, ['role' => $role, 'status' => 'active']);
++        return $user;
++    }
++
++    private function admin(): User
++    {
++        $user = User::factory()->create();
++        $user->forceFill(['is_platform_admin' => true])->saveOrFail();
++        return $user;
++    }
++
++    private function job(Company $company, array $attributes = []): Job
++    {
++        return Job::factory()->create($attributes + ['company_id' => $company->id, 'employer_id' => null]);
++    }
++
++    public function test_verified_platform_admin_only_and_company_verification_is_revision_guarded(): void
++    {
++        $this->withoutVite();
++        $company = Company::factory()->create();
++        $owner = $this->member($company);
++        $admin = $this->admin();
++        $url = route('platform-admin.verify', $company);
++        $this->actingAs($owner)->get(route('platform-admin.companies'))->assertForbidden();
++        $this->patchJson($url, ['verified' => true, 'revision' => 1])->assertForbidden();
++        $this->actingAs($admin)->get(route('platform-admin.companies'))->assertOk();
++        $this->patch($url, ['verified' => true, 'revision' => 1])->assertRedirect();
++        $this->assertNotNull($company->fresh()->verified_at);
++        $this->patchJson($url, ['verified' => false, 'revision' => 1])->assertUnprocessable();
++        $this->actingAs($owner)->patch(route('company-profile.update', $company), [
++            'name' => 'Renamed Company', 'website' => 'https://example.org',
++        ])->assertRedirect();
++        $this->assertNull($company->fresh()->verified_at);
++        $this->assertSame(3, $company->fresh()->verification_revision);
++        $this->assertDatabaseHas('audit_entries', ['company_id' => $company->id, 'action' => 'company.verification_invalidated']);
++        $this->actingAs($admin)->get(route('recruiter-activity.index', $company))->assertForbidden();
++        $admin->forceFill(['email_verified_at' => null])->saveOrFail();
++        $this->actingAs($admin)->patchJson($url, ['verified' => true, 'revision' => 3])->assertForbidden();
++    }
++
++    public function test_reports_and_hold_preserve_ats_and_prevent_public_access(): void
++    {
++        $this->withoutVite();
++        $company = Company::factory()->create();
++        $owner = $this->member($company);
++        $candidate = User::factory()->create();
++        $admin = $this->admin();
++        $job = $this->job($company);
++        $application = JobApplication::factory()->create(['job_id' => $job->id, 'user_id' => $candidate->id]);
++        $this->actingAs($candidate)->post(route('jobs.report', $job), ['reason' => 'fraud', 'details' => 'Confidential evidence'])->assertRedirect();
++        $this->postJson(route('jobs.report', $job), ['reason' => 'fraud'])->assertUnprocessable();
++        $report = JobReport::sole();
++        $this->actingAs($owner)->patchJson(route('platform-admin.resolve', $report), [
++            'status' => 'resolved', 'resolution' => 'Reviewed',
++        ])->assertForbidden();
++        $this->actingAs($admin)->patch(route('platform-admin.resolve', $report), [
++            'status' => 'resolved', 'resolution' => 'Reviewed',
++        ])->assertRedirect();
++        $this->assertTrue(Job::publiclyVisible()->whereKey($job->id)->exists());
++        $this->patchJson(route('platform-admin.resolve', $report), ['status' => 'dismissed', 'resolution' => 'Again'])->assertUnprocessable();
++        $catalogue = app(PublicJobCatalogue::class);
++        $this->assertTrue($catalogue->page([], 1)->getCollection()->contains('id', $job->id));
++        $this->patch(route('platform-admin.hold', $job), ['blocked' => true, 'revision' => 1, 'reason' => 'Private moderation evidence'])->assertRedirect();
++        $this->assertFalse(Job::publiclyVisible()->whereKey($job->id)->exists());
++        $this->assertFalse($catalogue->page([], 1)->getCollection()->contains('id', $job->id));
++        $this->get(route('jobs.show', $job))->assertNotFound();
++        $this->assertSame(JobStatus::Published, $job->fresh()->status);
++        $this->assertSame(ApplicationStatus::Applied, $application->fresh()->status);
++        $this->assertSame(1, $application->statusHistory()->count());
++        $this->actingAs($owner)->get(route('recruiter-activity.index', $company))->assertOk()
++            ->assertDontSee('Private moderation evidence')->assertDontSee('Confidential evidence');
++        $this->assertFalse($owner->can('duplicate', $job->fresh()));
++        $this->actingAs($admin)->patchJson(route('platform-admin.hold', $job), ['blocked' => false, 'revision' => 1, 'reason' => 'Stale'])->assertUnprocessable();
++        $this->patch(route('platform-admin.hold', $job), ['blocked' => false, 'revision' => 2, 'reason' => 'Cleared'])->assertRedirect();
++        $this->assertTrue(Job::publiclyVisible()->whereKey($job->id)->exists());
++        $this->assertDatabaseHas('audit_entries', ['action' => 'job.moderation_held', 'visibility' => 'platform']);
++    }
++
++    public function test_moderation_and_audit_rollback_together(): void
++    {
++        $company = Company::factory()->create();
++        $job = $this->job($company);
++        $admin = $this->admin();
++        AuditEntry::creating(fn () => throw new \RuntimeException('Audit storage unavailable'));
++        try {
++            app(ModeratePlatform::class)->hold($admin, $job, true, 1, 'Review');
++            $this->fail('An audit failure must abort moderation.');
++        } catch (\RuntimeException $exception) {
++            $this->assertSame('Audit storage unavailable', $exception->getMessage());
++        }
++        $this->assertNull($job->fresh()->moderation_blocked_at);
++        $this->assertSame(1, $job->fresh()->moderation_revision);
++        $this->assertDatabaseMissing('audit_entries', ['action' => 'job.moderation_held']);
++    }
++
++    public function test_held_scheduled_job_never_publishes_until_released(): void
++    {
++        $company = Company::factory()->create();
++        $owner = $this->member($company);
++        $admin = $this->admin();
++        $job = $this->job($company, ['status' => JobStatus::Draft, 'published_at' => null]);
++        $lifecycle = app(JobLifecycle::class);
++        $lifecycle->publish($owner, $job, now()->addDays(2), now()->addHour());
++        app(ModeratePlatform::class)->hold($admin, $job, true, 1, 'Review');
++        $this->travel(2)->hours();
++        $this->assertFalse($lifecycle->publishDue($job->id));
++        $this->assertSame(JobStatus::Scheduled, $job->fresh()->status);
++        app(ModeratePlatform::class)->hold($admin, $job, false, 2, 'Cleared');
++        $this->assertFalse(Job::publiclyVisible()->whereKey($job->id)->exists());
++        $this->assertTrue($lifecycle->publishDue($job->id));
++        $this->assertTrue(Job::publiclyVisible()->whereKey($job->id)->exists());
++        $this->assertDatabaseHas('audit_entries', ['action' => 'job.status_changed', 'subject_id' => (string) $job->id, 'actor_id' => $owner->id]);
++        $this->travelBack();
++    }
++
++    public function test_cohort_counts_distinct_historical_stages_and_csv_reuses_requester_authorization(): void
++    {
++        $this->withoutVite();
++        Queue::fake();
++        Storage::fake('private');
++        $company = Company::factory()->create();
++        $owner = $this->member($company);
++        $peer = $this->member($company, 'recruiter');
++        $outsider = $this->member(Company::factory()->create());
++        $job = $this->job($company);
++        $application = JobApplication::factory()->create(['job_id' => $job->id, 'created_at' => now()->subDays(2)]);
++        foreach ([ApplicationStatus::UnderReview, ApplicationStatus::UnderReview, ApplicationStatus::Hired] as $status) {
++            $history = $application->statusHistory()->make(['to_status' => $status, 'source' => 'fixture', 'occurred_at' => now()]);
++            $history->actor_id = $owner->id;
++            $history->saveOrFail();
++        }
++        JobApplication::factory()->create(['job_id' => $job->id, 'created_at' => now()->subDay()]);
++        JobApplication::factory()->create(['job_id' => $job->id, 'created_at' => now()->subDays(10)]);
++        JobApplication::factory()->create(['job_id' => $this->job(Company::factory()->create())->id]);
++        $job->delete();
++        $cohort = app(RecruitmentAnalytics::class)->cohort($owner, $company, 7);
++        $this->assertSame(2, $cohort['submitted']);
++        $this->assertSame(1, $cohort['reached']['under_review']);
++        $this->assertSame(1, $cohort['reached']['hired']);
++        $this->assertEquals(50, $cohort['hire_rate']);
++        $this->actingAs($outsider)->get(route('recruiter-dashboard.show', $company))->assertForbidden();
++        $this->get(route('recruiter-activity.index', $company))->assertForbidden();
++        $this->actingAs($owner)->get(route('recruiter-dashboard.show', [$company, 'days' => 7]))->assertOk()
++            ->assertViewHas('cohort', fn ($data) => $data['submitted'] === 2);
++        $this->getJson(route('recruiter-dashboard.show', [$company, 'days' => 365]))->assertUnprocessable();
++        $response = $this->postJson(route('recruitment-reports.store', $company), ['days' => 7])->assertAccepted();
++        $report = RecruitmentReport::findOrFail($response->json('id'));
++        Queue::assertPushed(GenerateRecruitmentReport::class);
++        (new GenerateRecruitmentReport($report->id))->handle(app(CompanyRecruitmentQueries::class));
++        $report->refresh();
++        $this->assertSame('completed', $report->status);
++        $this->assertStringContainsString("cohort_reached_hired,1\n", Storage::disk('private')->get($report->path));
++        $this->get(route('recruitment-reports.download', $report))->assertOk();
++        $this->actingAs($peer)->get(route('recruitment-reports.download', $report))->assertForbidden();
++        $company->users()->updateExistingPivot($owner->id, ['status' => 'suspended']);
++        $this->actingAs($owner)->get(route('recruitment-reports.download', $report))->assertForbidden();
++    }
++}

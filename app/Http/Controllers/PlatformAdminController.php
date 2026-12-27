@@ -15,6 +15,9 @@ class PlatformAdminController extends Controller
         return response()->view('platform-admin.index', [
             'userCount' => User::count(),
             'companyCount' => Company::count(),
+            'openReports' => \App\Models\JobReport::where('status', 'open')->count(),
+            'heldJobs' => \App\Models\Job::withTrashed()->whereNotNull('moderation_blocked_at')->count(),
+            'verifiedCompanies' => Company::whereNotNull('verified_at')->count(),
         ])->header('Cache-Control', 'private, no-store');
     }
 }

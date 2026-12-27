@@ -11,17 +11,37 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
+use App\Services\AuditTrail;
+use App\Services\RecruitmentAnalytics;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 class RecruitmentReportController extends Controller
 {
-    public function store(Request $request, Company $company): JsonResponse
+    public function index(Request $request, Company $company)
     {
         Gate::authorize('viewRecruitment', $company);
-        $report = RecruitmentReport::forceCreate([
-            'company_id' => $company->id,
-            'requested_by' => $request->user()->id,
-            'status' => 'pending',
-        ]);
+        $reports = RecruitmentReport::query()->where('company_id', $company->id)
+            ->where('requested_by', $request->user()->id)->latest('id')->paginate(20);
+        return response()->view('company.reports', compact('company', 'reports'))->header('Cache-Control', 'private, no-store');
+    }
+
+    public function store(Request $request, Company $company): JsonResponse|RedirectResponse
+    {
+        Gate::authorize('viewRecruitment', $company);
+        $days = (int) ($request->validate(['days' => ['nullable', Rule::in(RecruitmentAnalytics::WINDOWS)]])['days'] ?? 30);
+        $report = DB::transaction(function () use ($request, $company, $days) {
+            $company = Company::query()->lockForUpdate()->findOrFail($company->id);
+            $actor = \App\Models\User::query()->lockForUpdate()->findOrFail($request->user()->id);
+            Gate::forUser($actor)->authorize('viewRecruitment', $company);
+            $report = RecruitmentReport::forceCreate([
+                'company_id' => $company->id, 'requested_by' => $actor->id,
+                'status' => 'pending', 'cohort_days' => $days,
+            ]);
+            AuditTrail::record($actor, $company->id, 'report.requested', 'recruitment_report', $report->id, ['days' => $days]);
+            return $report;
+        });
 
         try {
             GenerateRecruitmentReport::dispatch($report->id)->onQueue('reports')->afterCommit();
@@ -31,9 +51,15 @@ class RecruitmentReportController extends Controller
             RecruitmentReport::query()->whereKey($report->id)->where('status', 'pending')
                 ->update(['status' => 'failed']);
             Log::warning('Recruitment report enqueue failed.');
+            if ($request->boolean('web') && !$request->expectsJson()) {
+                return redirect()->route('recruitment-reports.index', $company)->with('error', 'Report enqueue failed.');
+            }
             return response()->json(['id' => $report->id, 'status' => 'failed'], 503);
         }
 
+        if ($request->boolean('web') && !$request->expectsJson()) {
+            return redirect()->route('recruitment-reports.index', $company)->with('success', 'Report requested. Refresh to check its status.');
+        }
         return response()->json([
             'id' => $report->id,
             'status' => $report->fresh()->status,

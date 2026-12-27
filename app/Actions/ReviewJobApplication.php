@@ -20,7 +20,7 @@ class ReviewJobApplication
 
     public function note(User $actor, JobApplication $application, string $body): ApplicationNote
     {
-        return $this->withApplication($actor, $application, function (User $actor, JobApplication $application) use ($body) {
+        return $this->withApplication($actor, $application, function (User $actor, JobApplication $application, Job $job) use ($body) {
             // Append-only notes preserve the original author and content.
             $note = $application->recruiterNotes()->make();
             $note->forceFill(['author_id' => $actor->id, 'body' => $body]);
@@ -28,13 +28,14 @@ class ReviewJobApplication
                 throw new RuntimeException('Unable to save recruiter note.');
             }
 
+            \App\Services\AuditTrail::record($actor, $job->company_id, 'application.note_added', 'application', $application->id, ['note_id' => $note->id]);
             return $note;
         });
     }
 
     public function evaluate(User $actor, JobApplication $application, array $data): ApplicationEvaluation
     {
-        return $this->withApplication($actor, $application, function (User $actor, JobApplication $application) use ($data) {
+        return $this->withApplication($actor, $application, function (User $actor, JobApplication $application, Job $job) use ($data) {
             // Only the authenticated reviewer's scorecard may be created/edited.
             $evaluation = $application->evaluations()->where('reviewer_id', $actor->id)->lockForUpdate()->first();
             $revision = $evaluation?->revision ?? 0;
@@ -50,6 +51,7 @@ class ReviewJobApplication
                 throw new RuntimeException('Unable to save candidate evaluation.');
             }
 
+            \App\Services\AuditTrail::record($actor, $job->company_id, 'application.evaluated', 'application', $application->id, ['evaluation_id' => $evaluation->id, 'revision' => $revision + 1]);
             return $evaluation;
         });
     }
@@ -65,7 +67,7 @@ class ReviewJobApplication
             // Recheck against locked records, including withdrawal/terminal state.
             Gate::forUser($actor)->authorize('reviewCandidate', $application);
 
-            return $operation($actor, $application);
+            return $operation($actor, $application, $job);
         }, 3);
     }
 }

@@ -30,6 +30,8 @@ class Job extends Model
 
     protected $attributes = ['status' => 'draft'];
 
+    protected $hidden = ['moderation_reason', 'moderated_by'];
+
     protected $fillable = ["title", "location", "salary", "description", "experience", "category"];
 
     public static array $categories = ["IT", "Finance", "Sales", "Marketing"]; 
@@ -40,6 +42,8 @@ class Job extends Model
         return [
             'experience' => ExperienceLevel::class,
             'status' => JobStatus::class,
+            'moderation_blocked_at' => 'immutable_datetime',
+            'moderation_revision' => 'integer',
             'submitted_at' => 'immutable_datetime',
             'reviewed_at' => 'immutable_datetime',
             'scheduled_publish_at' => 'immutable_datetime',
@@ -141,6 +145,7 @@ class Job extends Model
 
         return $query->tenantResolved()
             ->whereNull('job_listings.deleted_at')
+            ->whereNull('job_listings.moderation_blocked_at')
             ->where('job_listings.status', JobStatus::Published->value)
             ->whereNotNull('job_listings.published_at')
             ->where('job_listings.published_at', '<=', $at)
@@ -191,7 +196,7 @@ class Job extends Model
             'job_listings.location_id', 'job_listings.salary_min', 'job_listings.salary_max',
             'job_listings.currency', 'job_listings.salary_period', 'job_listings.work_arrangement', 'job_listings.employment_type',
             'job_listings.created_at', 'job_listings.deleted_at',
-            'job_listings.status', 'job_listings.published_at', 'job_listings.closed_at', 'job_listings.expires_at',
+            'job_listings.moderation_blocked_at', 'job_listings.status', 'job_listings.published_at', 'job_listings.closed_at', 'job_listings.expires_at',
         ]);
     }
 

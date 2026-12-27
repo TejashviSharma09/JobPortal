@@ -5,6 +5,7 @@
     <div class="mb-5 flex flex-wrap items-center justify-between gap-2">
         <div>
             <h1 class="text-xl font-semibold">{{ $company->name }} — Recruitment dashboard</h1>
+            <p class="text-sm">{{ $company->verified_at ? 'Verified company' : 'Company not verified' }}</p>
             <a class="text-sm text-indigo-700 underline" href="{{ route('recruiting-companies.index') }}">Switch company</a>
         </div>
         <x-link-button :href="route('employer-job-post.index', ['company_id' => $company->id])">Manage jobs</x-link-button>
@@ -19,6 +20,29 @@
         <ul class="mt-2 grid grid-cols-2 gap-2 text-sm">
             @foreach(\App\Enums\ApplicationStatus::cases() as $state)
                 <li>{{ $state->label() }}: {{ $counts['statuses'][$state->value] }}</li>
+            @endforeach
+        </ul>
+    </x-card>
+    <x-card class="mb-4">
+        <div class="flex flex-wrap gap-3 text-sm">
+            <a class="underline" href="{{ route('recruiter-activity.index', $company) }}">Activity history</a>
+            <a class="underline" href="{{ route('recruitment-reports.index', $company) }}">CSV reports</a>
+        </div>
+        <h2 class="mt-4 font-semibold">Application conversion</h2>
+        <p class="text-sm">Applications submitted within the selected window, and distinct applications that have ever reached each status.</p>
+        <form method="GET" class="my-3 flex items-center gap-2">
+            <label for="days">Window</label>
+            <select id="days" name="days" class="rounded border p-2">
+                @foreach([7,30,90] as $days)
+                    <option value="{{ $days }}" @selected($cohort['days'] === $days)>{{ $days }} days</option>
+                @endforeach
+            </select>
+            <button class="rounded border px-3 py-2">Apply</button>
+        </form>
+        <p class="font-medium">Submitted: {{ $cohort['submitted'] }} · Hire conversion: {{ $cohort['hire_rate'] === null ? 'N/A' : $cohort['hire_rate'].'%' }}</p>
+        <ul class="mt-2 grid grid-cols-2 gap-2 text-sm">
+            @foreach(\App\Enums\ApplicationStatus::cases() as $state)
+                <li>{{ $state->label() }}: {{ $cohort['reached'][$state->value] }}</li>
             @endforeach
         </ul>
     </x-card>

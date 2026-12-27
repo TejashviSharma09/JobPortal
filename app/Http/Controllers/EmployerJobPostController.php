@@ -87,6 +87,7 @@ class EmployerJobPostController extends Controller
             $job = $company->jobs()->make();
             $job->creator()->associate($actor);
             $this->saveDetails($job, $request);
+            \App\Services\AuditTrail::record($actor, $job->company_id, 'job.created', 'job', $job->id);
             $companyId = (int) $company->id;
             DB::afterCommit(fn () => app(RecruitmentCache::class)->invalidate('company:counts:'.$companyId));
         });
@@ -121,24 +122,28 @@ class EmployerJobPostController extends Controller
             $actor = User::query()->lockForUpdate()->findOrFail($request->user()->id);
             Gate::forUser($actor)->authorize('update', $job);
             $this->saveDetails($job, $request);
+            \App\Services\AuditTrail::record($actor, $job->company_id, 'job.updated', 'job', $job->id);
         });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
             ->with('success', 'Job updated successfully.');
     }
 
-    public function restore(Job $job, JobLifecycle $lifecycle)
+    public function restore(Job $job, JobLifecycle $lifecycle, Request $request)
     {
         // $this->authorize('restore', $job);
         // $job->restore();
-        DB::transaction(function () use ($job, $lifecycle) {
-            $job = Job::withTrashed()->lockForUpdate()->findOrFail($job->id);
-            $this->authorize('restore', $job);
-            $lifecycle->retirePublicationForArchive($job, $job->deleted_at);
+        DB::transaction(function () use ($job, $lifecycle, $request) {
+            abort_unless($job->company_id && Company::query()->lockForUpdate()->find($job->company_id), 403);
+            $job = Job::withTrashed()->where('company_id', $job->company_id)->lockForUpdate()->findOrFail($job->id);
+            $actor = User::query()->lockForUpdate()->findOrFail($request->user()->id);
+            Gate::forUser($actor)->authorize('restore', $job);
+            $lifecycle->retirePublicationForArchive($job, $job->deleted_at, $actor);
             if (!$job->restore()) {
                 throw new \RuntimeException('Unable to restore job.');
             }
-        });
+            \App\Services\AuditTrail::record($actor, $job->company_id, 'job.restored', 'job', $job->id);
+        }, 3);
 
         return redirect()->route('employer-job-post.index', ['company_id' => $job->company_id])
             ->with('success', 'Job restored.');
@@ -147,23 +152,26 @@ class EmployerJobPostController extends Controller
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(Job $employerJobPost, JobLifecycle $lifecycle)
+    public function destroy(Job $employerJobPost, JobLifecycle $lifecycle, Request $request)
     {
         // $this->authorize('delete', $employerJobPost); 
         // $employerJobPost->delete(); 
-        DB::transaction(function () use ($employerJobPost, $lifecycle) {
-            $job = Job::query()->lockForUpdate()->findOrFail($employerJobPost->id);
-            $this->authorize('delete', $job);
+        DB::transaction(function () use ($employerJobPost, $lifecycle, $request) {
+            abort_unless($employerJobPost->company_id && Company::query()->lockForUpdate()->find($employerJobPost->company_id), 403);
+            $job = Job::query()->where('company_id', $employerJobPost->company_id)->lockForUpdate()->findOrFail($employerJobPost->id);
+            $actor = User::query()->lockForUpdate()->findOrFail($request->user()->id);
+            Gate::forUser($actor)->authorize('delete', $job);
             if (\App\Models\Interview::query()->scheduled()
                 ->whereIn('job_application_id', $job->jobApplications()->select('job_applications.id'))
                 ->lockForUpdate()->first(['id'])) {
                 throw ValidationException::withMessages(['status' => 'Cancel or complete scheduled interviews before archiving this job.']);
             }
-            $lifecycle->retirePublicationForArchive($job, now());
+            $lifecycle->retirePublicationForArchive($job, now(), $actor);
             if (!$job->delete()) {
                 throw new \RuntimeException('Unable to archive job.');
             }
-        });
+            \App\Services\AuditTrail::record($actor, $job->company_id, 'job.archived', 'job', $job->id);
+        }, 3);
 
         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
             ->with('success', 'Job archived.');

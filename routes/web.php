@@ -123,10 +123,22 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         Route::get('my-company-invitations', [CompanyInvitationController::class, 'inbox'])->name('my-company-invitations.index');
         Route::post('my-company-invitations/{invitation}/accept', [CompanyInvitationController::class, 'accept'])
             ->whereNumber('invitation')->middleware('throttle:20,1')->name('my-company-invitations.accept');
+        Route::get('companies/{company}/activity', \App\Http\Controllers\RecruiterActivityController::class)->name('recruiter-activity.index');
         Route::get('companies/{company}/dashboard', RecruiterDashboardController::class)->name('recruiter-dashboard.show');
 
-        Route::get('platform-admin', \App\Http\Controllers\PlatformAdminController::class)
-            ->middleware('can:access-platform-admin')->name('platform-admin.index');
+        Route::post('jobs/{job}/report', [\App\Http\Controllers\JobReportController::class, 'store'])
+            ->middleware('throttle:5,1')->name('jobs.report');
+        Route::middleware('can:access-platform-admin')->prefix('platform-admin')->name('platform-admin.')->group(function () {
+            Route::get('/', \App\Http\Controllers\PlatformAdminController::class)->name('index');
+            Route::get('companies', [\App\Http\Controllers\PlatformModerationController::class, 'companies'])->name('companies');
+            Route::patch('companies/{company}/verification', [\App\Http\Controllers\PlatformModerationController::class, 'verify'])->middleware('throttle:30,1')->name('verify');
+            Route::get('jobs', [\App\Http\Controllers\PlatformModerationController::class, 'jobs'])->name('jobs');
+            Route::get('jobs/{job}', [\App\Http\Controllers\PlatformModerationController::class, 'job'])->withTrashed()->name('job');
+            Route::patch('jobs/{job}/hold', [\App\Http\Controllers\PlatformModerationController::class, 'hold'])->withTrashed()->middleware('throttle:30,1')->name('hold');
+            Route::get('reports', [\App\Http\Controllers\PlatformModerationController::class, 'reports'])->name('reports');
+            Route::patch('reports/{report}', [\App\Http\Controllers\PlatformModerationController::class, 'resolve'])->middleware('throttle:30,1')->name('resolve');
+            Route::get('audit', [\App\Http\Controllers\PlatformModerationController::class, 'audit'])->name('audit');
+        });
         Route::resource("job.application", JobApplicationController::class)->only("create", "store");
 
         Route::resource("my-job-applications", MyJobApplicationController::class)->only("index", "destroy");
@@ -159,6 +171,7 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             ->middleware('throttle:60,1')->name('job-applications.status.update');
         Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");
 
+        Route::get('companies/{company}/recruitment-reports', [RecruitmentReportController::class, 'index'])->name('recruitment-reports.index');
         Route::post('companies/{company}/recruitment-reports', [RecruitmentReportController::class, 'store'])
             ->middleware('throttle:5,1')->name('recruitment-reports.store');
         Route::get('recruitment-reports/{report}', [RecruitmentReportController::class, 'show'])

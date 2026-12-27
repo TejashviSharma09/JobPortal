@@ -53,7 +53,7 @@ class JobPolicy
      */
     public function update(User $user, job $job): bool | Response 
     {
-        if ($job->trashed() || !$this->recruits($user, $job)) {
+        if ($job->trashed() || $job->moderation_blocked_at || !$this->recruits($user, $job)) {
             return false;
         }
         // Freeze content during review and scheduling; recruiters cannot bypass
@@ -105,7 +105,7 @@ class JobPolicy
 
     public function submitForApproval(User $user, Job $job): bool
     {
-        return !$job->trashed() && $this->recruits($user, $job);
+        return !$job->trashed() && !$job->moderation_blocked_at && $this->recruits($user, $job);
     }
 
     public function publish(User $user, Job $job): bool
@@ -120,7 +120,7 @@ class JobPolicy
 
     public function duplicate(User $user, Job $job): bool
     {
-        return $this->recruits($user, $job);
+        return !$job->moderation_blocked_at && $this->recruits($user, $job);
     }
 
     public function close(User $user, Job $job): bool
