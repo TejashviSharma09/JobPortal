@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Rules\NewPassword;
+use App\Services\Auth\SessionSecurity;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -11,7 +12,6 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
-use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password as PasswordRule;
 use Illuminate\View\View;
 use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
@@ -47,7 +47,7 @@ class PasswordResetController extends Controller
         ])->header('Referrer-Policy', 'no-referrer')->header('Cache-Control', 'no-store');
     }
 
-    public function update(Request $request): RedirectResponse
+    public function update(Request $request, SessionSecurity $security): RedirectResponse
     {
         $credentials = $request->validate([
             'token' => ['required', 'string', 'max:255'],
@@ -56,23 +56,16 @@ class PasswordResetController extends Controller
         ]);
 
         $resetUser = null;
-        $status = DB::transaction(function () use ($credentials, &$resetUser) {
+        $status = DB::transaction(function () use ($credentials, &$resetUser, $security) {
             // Serialize password resets and email changes for the same existing user.
             User::query()->where('email', $credentials['email'])->lockForUpdate()->first();
 
-            return Password::reset($credentials, function (User $user, string $password) use (&$resetUser) {
+            return Password::reset($credentials, function (User $user, string $password) use (&$resetUser, $security) {
                 // Hash raw input explicitly; the hashed cast recognizes the result.
-                $user->forceFill([
-                    'password' => Hash::make($password),
-                    'remember_token' => Str::random(60),
-                ])->saveOrFail();
-
-                // Revoke existing sessions for the current database-session setup.
-                // auth.session checks changed password hashes on protected routes.
-                if (config('session.driver') === 'database') {
-                    DB::connection(config('session.connection'))
-                        ->table(config('session.table'))->where('user_id', $user->id)->delete();
-                }
+                $user->forceFill(['password' => Hash::make($password)]);
+                // Keep MFA enabled; revoke sessions/remember tokens and any
+                // password-validated challenge from before the password reset.
+                $security->revoke($user);
 
                 $resetUser = $user;
             });

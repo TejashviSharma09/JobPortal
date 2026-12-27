@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Models\User;
 use App\Services\RecruitmentCache;
+use App\Services\Auth\SessionSecurity;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Http\Request;
@@ -42,6 +43,23 @@ class AppServiceProvider extends ServiceProvider
         Gate::define('access-platform-admin', fn (User $user): bool =>
             $user->hasVerifiedEmail() && User::query()->whereKey($user->id)
                 ->where('is_platform_admin', true)->whereNotNull('email_verified_at')->exists());
+
+        RateLimiter::for('two-factor-challenge', function (Request $request) {
+            $pending = $request->session()->get(SessionSecurity::PENDING, []);
+            $id = $pending['user_id'] ?? 'guest';
+
+            return [
+                Limit::perMinute(30)->by('mfa-ip:'.$request->ip()),
+                Limit::perMinute(5)->by('mfa-user:'.$id),
+            ];
+        });
+
+        foreach (['password-confirmation', 'account-security'] as $name) {
+            RateLimiter::for($name, fn (Request $request) => [
+                Limit::perMinute(30)->by($name.':ip:'.$request->ip()),
+                Limit::perMinute(5)->by($name.':user:'.$request->user()?->id),
+            ]);
+        }
 
         RateLimiter::for('public-api', fn (Request $request) =>
             Limit::perMinute(60)->by('public-api:'.$request->ip()));

@@ -5,6 +5,12 @@
             {{ __('My Profile') }}
         </h1>
 
+        <p class="mb-6 text-sm">
+            <a href="{{ route('security.index') }}" class="font-medium text-indigo-600 hover:underline">
+                {{ __('Account security') }}
+            </a>
+        </p>
+
         <form
             action="{{ route('profile.update') }}"
             method="POST"

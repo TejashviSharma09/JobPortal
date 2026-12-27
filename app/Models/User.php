@@ -43,6 +43,12 @@ class User extends Authenticatable implements MustVerifyEmail, \Illuminate\Contr
     protected $hidden = [
         'password',
         'remember_token',
+        'auth_version',
+        'two_factor_secret',
+        'two_factor_recovery_codes',
+        'two_factor_confirmed_at',
+        'two_factor_setup_expires_at',
+        'two_factor_last_step',
         "avatar_path", 
         "is_platform_admin",
         "locale",
@@ -56,6 +62,12 @@ class User extends Authenticatable implements MustVerifyEmail, \Illuminate\Contr
                 $user->email_verified_at = null;
             }
         });
+    }
+
+    // Confirmation, rather than mere possession of a pending secret, enables MFA.
+    public function twoFactorEnabled(): bool
+    {
+        return $this->two_factor_confirmed_at !== null;
     }
 
     public function preferredLocale(): string
@@ -125,6 +137,12 @@ class User extends Authenticatable implements MustVerifyEmail, \Illuminate\Contr
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
+            'auth_version' => 'integer',
+            'two_factor_secret' => 'encrypted',
+            'two_factor_recovery_codes' => 'encrypted:array',
+            'two_factor_confirmed_at' => 'immutable_datetime',
+            'two_factor_setup_expires_at' => 'immutable_datetime',
+            'two_factor_last_step' => 'integer',
             "is_platform_admin" => "boolean",
             'recruitment_digest_enabled' => 'boolean'
         ];

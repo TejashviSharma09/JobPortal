@@ -1,6 +1,8 @@
 <?php
 
 use App\Exceptions\ApiExceptionResponse;
+use App\Http\Middleware\EnsureCurrentWebSession;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -14,7 +16,11 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        $middleware->web(append: [\App\Http\Middleware\SetLocale::class]);
+        $middleware->web(append: [
+            EnsureCurrentWebSession::class,
+            \App\Http\Middleware\SetLocale::class,
+        ]);
+        $middleware->prependToPriorityList(AuthenticatesRequests::class, EnsureCurrentWebSession::class);
         // Restrict password-reset and verification link hosts to the canonical APP_URL.
         $middleware->trustHosts(at: fn () => [
             '^'.preg_quote((string) parse_url(config('app.url'), PHP_URL_HOST), '/').'$',
@@ -25,7 +31,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->dontFlash(['token']);
+        $exceptions->dontFlash(['token', 'code', 'recovery_code']);
         $exceptions->render(fn (Throwable $exception, Request $request) =>
             ApiExceptionResponse::render($exception, $request));
     })->create();

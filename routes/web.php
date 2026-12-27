@@ -6,6 +6,9 @@ use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\PasswordResetController;
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\AccountSecurityController;
+use App\Http\Controllers\ConfirmPasswordController;
+use App\Http\Controllers\TwoFactorChallengeController;
 use App\Http\Controllers\CandidateProfileController;
 use App\Http\Controllers\CandidateHistoryController;
 use App\Http\Controllers\RecruiterCandidateProfileController;
@@ -48,6 +51,11 @@ Route::middleware("guest")->group(function() {
     Route::post('auth', [AuthController::class, 'store'])
         ->middleware('throttle:login')
         ->name('auth.store');
+
+    Route::get('two-factor-challenge', [TwoFactorChallengeController::class, 'create'])
+        ->name('two-factor.challenge');
+    Route::post('two-factor-challenge', [TwoFactorChallengeController::class, 'store'])
+        ->middleware('throttle:two-factor-challenge')->name('two-factor.verify');
     
     Route::get('register', [RegistrationController::class, 'create'])->name('register');
     Route::post('register', [RegistrationController::class, 'store'])
@@ -64,6 +72,21 @@ Route::middleware("guest")->group(function() {
 
 // Route::middleware("auth")->group(function() {
 Route::middleware(["auth", "auth.session"])->group(function() {
+    Route::get('confirm-password', [ConfirmPasswordController::class, 'create'])->name('password.confirm');
+    Route::post('confirm-password', [ConfirmPasswordController::class, 'store'])
+        ->middleware('throttle:password-confirmation')->name('password.confirm.store');
+
+    Route::prefix('security')->name('security.')->middleware('password.confirm')->group(function () {
+        Route::get('/', [AccountSecurityController::class, 'index'])->name('index');
+        Route::middleware('throttle:account-security')->group(function () {
+            Route::post('two-factor', [AccountSecurityController::class, 'setup'])->name('two-factor.setup');
+            Route::post('two-factor/confirm', [AccountSecurityController::class, 'confirm'])->name('two-factor.confirm');
+            Route::post('two-factor/recovery-codes', [AccountSecurityController::class, 'regenerate'])->name('two-factor.recovery');
+            Route::delete('two-factor', [AccountSecurityController::class, 'disable'])->name('two-factor.disable');
+            Route::delete('sessions/others', [AccountSecurityController::class, 'revokeOtherSessions'])->name('sessions.revoke');
+        });
+    });
+
     // Route::delete("logout", fn() => to_route("auth.destroy"));  // Security POV: must be 'delete' verb and not 'get' 
     Route::delete("logout", [AuthController::class, "destroy"])->name("logout");
     // Route::delete("auth", "AuthController@destroy");

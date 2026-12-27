@@ -4,10 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\RegisterRequest;
 use App\Models\User;
+use App\Services\Auth\SessionSecurity;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
@@ -22,7 +22,7 @@ class RegistrationController extends Controller
         return view('auth.register');
     }
 
-    public function store(RegisterRequest $request): RedirectResponse
+    public function store(RegisterRequest $request, SessionSecurity $security): RedirectResponse
     {
         try {
             // Never accept roles, memberships, verification status or IDs from the request.
@@ -52,8 +52,7 @@ class RegistrationController extends Controller
             throw $exception;
         }
 
-        Auth::login($user);
-        $request->session()->regenerate();
+        $security->login($request, $user);
 
         try {
             event(new Registered($user));
