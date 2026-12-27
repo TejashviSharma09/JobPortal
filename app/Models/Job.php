@@ -50,6 +50,7 @@ class Job extends Model
             'reviewed_at' => 'immutable_datetime',
             'scheduled_publish_at' => 'immutable_datetime',
             'published_at' => 'immutable_datetime',
+            'featured_until' => 'immutable_datetime',
             'closed_at' => 'immutable_datetime',
             'expires_at' => 'immutable_datetime',
             'salary' => 'integer',
@@ -229,7 +230,7 @@ class Job extends Model
             'job_listings.experience', 'job_listings.category', 'job_listings.category_id',
             'job_listings.location_id', 'job_listings.salary_min', 'job_listings.salary_max',
             'job_listings.currency', 'job_listings.salary_period', 'job_listings.work_arrangement', 'job_listings.employment_type',
-            'job_listings.created_at', 'job_listings.deleted_at',
+            'job_listings.created_at', 'job_listings.deleted_at', 'job_listings.featured_until',
             'job_listings.moderation_blocked_at', 'job_listings.status', 'job_listings.published_at', 'job_listings.closed_at', 'job_listings.expires_at',
         ]);
     }

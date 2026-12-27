@@ -55,7 +55,11 @@ class EmployerJobPostController extends Controller
         $status = isset($filters['status']) ? ApplicationStatus::from($filters['status']) : null;
         $applications = $queries->jobApplications($request->user(), $job, $status);
 
-        return view('employer_job_post.applications', compact('job', 'applications', 'status'));
+        if ($request->ajax() && $request->expectsJson()) {
+            return response()->json(['html' => view('employer_job_post.application-rows', compact('job', 'applications'))->render(),
+                'next' => $applications->nextPageUrl()])->header('Cache-Control', 'private, no-store');
+        }
+        return response()->view('employer_job_post.applications', compact('job', 'applications', 'status'))->header('Cache-Control', 'private, no-store');
     }
 
     /**

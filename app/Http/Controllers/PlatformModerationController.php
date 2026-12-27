@@ -15,7 +15,7 @@ class PlatformModerationController extends Controller
     public function companies(Request $request)
     {
         $data = $request->validate(['search' => ['nullable', 'string', 'max:100'], 'verification' => ['nullable', Rule::in(['verified', 'unverified'])]]);
-        $companies = Company::query()->select(['id', 'name', 'website', 'verified_at', 'verification_revision'])
+        $companies = Company::query()->select(['id', 'name', 'website', 'verified_at', 'verification_revision', 'google_place_id'])
             ->when($data['search'] ?? null, fn ($q, $term) => $q->where('name', 'like', "%{$term}%"))
             ->when(($data['verification'] ?? null) === 'verified', fn ($q) => $q->whereNotNull('verified_at'))
             ->when(($data['verification'] ?? null) === 'unverified', fn ($q) => $q->whereNull('verified_at'))

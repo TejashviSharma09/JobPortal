@@ -7,6 +7,11 @@
         <p class="mb-3 text-sm">{{ __('Required skills:') }} {{ $job->skills->pluck('name')->join(', ') }}</p>
     @endif
     <x-breadcrumbs class="mb-4" :links="[__('Jobs') => route('jobs.index'), $job->title => '' ]" />
+    @can('update', $job->company)
+        @if(app(\App\Payments\PaymentManager::class)->available())
+            <a class="mb-3 inline-block text-sm font-semibold text-indigo-700 underline" href="{{ route('payments.create', $job) }}">{{ __('Feature this job') }}</a>
+        @endif
+    @endcan
     <x-job-card :$job >
         <p class="text-sm text-slate-500 mb-4">
             {!! nl2br(e($job->description)) !!}
@@ -54,6 +59,17 @@
         @endauth
     </x-job-card>
 
+    @include('jobs.location-map')
+    @if($job->company->verified_at && $job->company->google_place_id)
+        <x-card class="mb-4 space-y-2">
+            <h2 class="font-semibold">{{ __('Company reviews on Google Maps') }}</h2>
+            <p class="text-sm text-slate-600">{{ __('Reviews are about the Google business listing, not verified employee experiences.') }}</p>
+            @if(config('google_maps.reviews_enabled') && filled(config('google_maps.places_key')))
+                <a class="text-indigo-700 underline" href="{{ route('companies.google-reviews', $job->company) }}">{{ __('View Google reviews') }}</a>
+            @endif
+            <a class="block text-indigo-700 underline" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/?api=1&amp;query={{ urlencode($job->company->name) }}&amp;query_place_id={{ urlencode($job->company->google_place_id) }}">{{ __('Open business listing on Google Maps') }}</a>
+        </x-card>
+    @endif
     <x-card>
         <h2 class="mb-4 text-lg font-medium">
             {{ __('More jobs posted by') }} {{ $job->company->name }}

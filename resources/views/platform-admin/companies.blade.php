@@ -21,6 +21,15 @@
                 <input type="hidden" name="verified" value="{{ $company->verified_at ? 0 : 1 }}">
                 <x-button>{{ $company->verified_at ? __('Revoke verification') : __('Mark verified after review') }}</x-button>
             </form>
+            @if($company->verified_at)
+                <form method="POST" action="{{ route('platform-admin.google-place', $company) }}" class="mt-4 space-y-2 border-t pt-3">
+                    @csrf @method('PATCH')
+                    <label class="block text-sm">{{ __('Verified Google place ID') }}
+                        <input name="place_id" class="block w-full rounded border p-2" maxlength="255" value="{{ $company->google_place_id }}">
+                    </label>
+                    <x-button>{{ __('Save Google listing') }}</x-button>
+                </form>
+            @endif
         </x-card>
     @empty
         <p>{{ __('No matching companies.') }}</p>

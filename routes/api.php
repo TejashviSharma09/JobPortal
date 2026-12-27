@@ -31,3 +31,8 @@ Route::prefix('v1/partner')->name('api.v1.partner.')->middleware([EnsurePartnerO
 Route::post('v1/webhooks/partner', \App\Http\Controllers\Api\V1\PartnerWebhookController::class)
     ->withoutMiddleware(\Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful::class)
     ->middleware('throttle:60,1')->name('api.v1.webhooks.partner');
+
+Route::post('v1/webhooks/payments/{gateway}', \App\Http\Controllers\Api\V1\PaymentWebhookController::class)
+    ->whereIn('gateway', ['stripe','paypal','razorpay','upi_qr'])
+    ->withoutMiddleware(\Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful::class)
+    ->middleware('throttle:120,1')->name('api.v1.webhooks.payments');

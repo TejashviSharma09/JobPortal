@@ -27,7 +27,7 @@ class CompanyProfileController extends Controller
             $company->fill($request->safe()->only(['name', 'website', 'description']));
             $invalidated = $company->isDirty(['name', 'website']) && $company->verified_at !== null;
             if ($company->isDirty(['name', 'website'])) {
-                $company->forceFill(['verified_at' => null, 'verified_by' => null,
+                $company->forceFill(['verified_at' => null, 'verified_by' => null, 'google_place_id' => null,
                     'verification_revision' => $company->verification_revision + 1]);
             }
             if (!$company->saveOrFail()) {

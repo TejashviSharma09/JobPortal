@@ -4,25 +4,17 @@
 
     @error('status') <p class="mb-4 text-sm text-red-600">{{ $message }}</p> @enderror
 
-    @forelse($applications as $application) 
-        @if(!$application->job)
-            <x-card class="mb-4">
-                <p>{{ __('Job details are currently unavailable. Your application is preserved.') }}</p>
-                @include('my_job_application.status', ['application' => $application])
-            </x-card>
-        @else
-            <x-job-card :job="$application->job">
-                <p class="mb-2 text-sm">{{ __('Job:') }} {{ $application->job->effectiveStatus()->label() }}{{ $application->job->trashed() ? ' · '.__('Archived') : '' }}</p>
-                @include('my_job_application.status', ['application' => $application])
-            </x-job-card>
-        @endif
-    @empty 
-        <div class="rounded-md border border-dashed border-slate-300 p-8 bg-white">
-            <div class="text-center font-medium">{{ __('No job applications yet') }}</div>
-            <div class="text-center">{{ __('Find jobs') }} <a class="underline" href="{{ route('jobs.index') }}">{{ __('here') }}</a>.</div>
+    <section data-load-applications data-error="{{ __('Unable to load more applications. Please try again.') }}">
+        <div data-application-list>
+            @include('my_job_application.application-rows')
         </div>
-    @endforelse 
+        @if($applications->nextPageUrl())
+            <a data-load-more href="{{ $applications->nextPageUrl() }}" class="block rounded-lg border border-indigo-700 bg-white p-3 text-center font-semibold text-indigo-700">{{ __('Load more applications') }}</a>
+        @endif
+        <p data-load-message class="mt-2 text-sm text-slate-600" role="status" aria-live="polite"></p>
+        <noscript>{{ $applications->links() }}</noscript>
+    </section>
+    @vite('resources/js/pages/applications.js')
 
-    {{ $applications->links() }}
 
 </x-layout>

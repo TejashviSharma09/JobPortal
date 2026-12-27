@@ -4,6 +4,7 @@
         data-presence-one="{{ trans_choice('recruitment.presence', 1, ['count' => ':count']) }}"
         data-presence-many="{{ trans_choice('recruitment.presence', 2, ['count' => ':count']) }}" hidden class="mb-3 text-sm"></p>
     <a class="mb-4 inline-block text-sm underline" href="{{ route('recruiter-candidates.index', $company) }}">{{ __('Search discoverable candidates') }}</a>
+    @can('update', $company)<a class="mb-4 inline-block text-sm underline" href="{{ route('payments.history', $company) }}">{{ __('Payment history') }}</a>@endcan
     <div class="mb-5 flex flex-wrap items-center justify-between gap-2">
         <div>
             <h1 class="text-xl font-semibold">{{ $company->name }} {{ __('— Recruitment dashboard') }}</h1>

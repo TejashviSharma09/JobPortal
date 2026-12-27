@@ -104,6 +104,10 @@ class AppServiceProvider extends ServiceProvider
             ]);
         }
 
+        RateLimiter::for('google-reviews', fn (Request $request) => [
+            Limit::perMinute(3)->by('google-reviews-ip:'.$request->ip()),
+            Limit::perDay(max(1, config('google_maps.daily_requests')))->by('google-reviews-global'),
+        ]);
         RateLimiter::for('public-api', fn (Request $request) =>
             Limit::perMinute(60)->by('public-api:'.$request->ip()));
 

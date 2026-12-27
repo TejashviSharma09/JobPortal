@@ -31,8 +31,8 @@
             && (int) $application->user_id !== (int) auth()->id()
             && count(array_filter($application->status->recruiterTransitions(), fn ($next) => in_array($next, $bulkTargets, true))) > 0;
     @endphp
-    @if($applications->getCollection()->contains($eligibleForBulk))
-        <x-card class="mb-4">
+    @if(!$job->trashed())
+        <div data-bulk-panel @if(!$applications->getCollection()->contains($eligibleForBulk)) hidden @endif><x-card class="mb-4">
             <form id="bulk-application-status" method="POST" action="{{ route('employer-job-post.applications.bulk-status', $job) }}" class="space-y-2">
                 @csrf
                 @method('PATCH')
@@ -51,50 +51,19 @@
                 </label>
                 <x-button>{{ __('Update selected') }}</x-button>
             </form>
-        </x-card>
+        </x-card></div>
     @endif
 
-    @forelse($applications as $application)
-        <x-card class="mb-4">
-            @if($eligibleForBulk($application))
-                <label class="mb-2 flex items-center gap-2 text-sm">
-                    <input type="checkbox" form="bulk-application-status" name="applications[{{ $application->id }}]"
-                        value="{{ $application->status->value }}" @checked(old('applications.' . $application->id) === $application->status->value)>
-                    {{ __('Select application') }}
-                </label>
-            @endif
-            <div>{{ $application->user->name }}</div>
-            @if((int) $application->user_id !== (int) auth()->id())
-                <a class="text-sm text-indigo-700 underline" href="{{ route('job-applications.review', $application) }}">{{ __('Recruiter review') }}</a>
-            @endif
-            @if($application->user->candidateProfile)
-                <a class="text-sm text-indigo-700 underline" href="{{ route('recruiter-candidates.show', [$job->company_id, $application->user->candidateProfile]) }}">{{ __('View candidate profile') }}</a>
-            @endif
-            <p class="text-sm font-semibold">{{ $application->status->label() }}</p>
+    <section data-load-applications data-error="{{ __('Unable to load more applications. Please try again.') }}">
+        <div data-application-list>
+            @include('employer_job_post.application-rows')
+        </div>
+        @if($applications->nextPageUrl())
+            <a data-load-more href="{{ $applications->nextPageUrl() }}" class="block rounded-lg border border-indigo-700 bg-white p-3 text-center font-semibold text-indigo-700">{{ __('Load more applications') }}</a>
+        @endif
+        <p data-load-message class="mt-2 text-sm text-slate-600" role="status" aria-live="polite"></p>
+        <noscript>{{ $applications->links() }}</noscript>
+    </section>
+    @vite('resources/js/pages/applications.js')
 
-            <div>
-                {{ __('Expected salary:') }}
-                {{ $application->compensationLabel() }}
-            </div>
-
-            <div>
-                {{ \App\Services\Localization::relative($application->created_at) }}
-            </div>
-
-            @if(!$job->trashed() && (int) $application->user_id !== (int) auth()->id() && $application->status->recruiterTransitions())
-                @include('employer_job_post.application-status-form')
-            @endif
-
-            @if( $application->cv_path && $application->status !== \App\Enums\ApplicationStatus::Withdrawn ) 
-                <x-link-button
-                    :href="route('job-applications.cv.download', $application)">
-                    {{ __('Download CV') }}
-                </x-link-button>
-            @endif
-        </x-card>
-    @empty
-        <p>{{ __('No matching applications.') }}</p>
-    @endforelse
-
-    {{ $applications->links() }}
 </x-layout>

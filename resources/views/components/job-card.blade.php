@@ -1,6 +1,6 @@
 <x-card class="mb-4">
     <div class="flex justify-between mb-4">
-        <h2 class="text-lg">{{ $job->title }}</h2>
+        <h2 class="text-lg">{{ $job->title }} @if($job->featured_until?->isFuture() && !$job->trashed() && !$job->moderation_blocked_at && $job->effectiveStatus() === \App\Enums\JobStatus::Published)<span class="ml-2 rounded-full bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">{{ __("Featured") }}</span>@endif</h2>
         <div class="text-slate-500">
             {{ $job->compensationLabel() }}
         </div>

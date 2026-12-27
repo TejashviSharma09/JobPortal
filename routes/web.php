@@ -42,6 +42,8 @@ use Illuminate\Support\Facades\Route;
 
 // Route::redirect("", "jobs");
 Route::get("", fn() => to_route("jobs.index"));
+Route::get('companies/{company}/google-reviews', [\App\Http\Controllers\CompanyGoogleController::class, 'reviews'])
+    ->middleware('throttle:google-reviews')->name('companies.google-reviews');
 Route::resource("jobs", JobController::class)->only(["index", "show"]);
 Route::post('preferences/locale', [\App\Http\Controllers\LocaleController::class, 'update'])
     ->middleware(['auth.session', 'throttle:20,1'])->name('locale.update');
@@ -171,6 +173,13 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             ->middleware('throttle:10,1')->name('resumes.store');
         Route::get('resumes/{resume}', [ResumeController::class, 'show'])->name('resumes.show');
 
+        Route::middleware(['password.confirm', 'throttle:20,1'])->group(function () {
+            Route::get('jobs/{job}/promotion', [\App\Http\Controllers\PaymentController::class, 'create'])->name('payments.create');
+            Route::post('jobs/{job}/promotion', [\App\Http\Controllers\PaymentController::class, 'store'])->name('payments.store');
+            Route::get('companies/{company}/payments', [\App\Http\Controllers\PaymentController::class, 'history'])->name('payments.history');
+            Route::get('payments/{order}', [\App\Http\Controllers\PaymentController::class, 'show'])->whereUuid('order')->name('payments.show');
+            Route::post('payments/{order}/reconcile', [\App\Http\Controllers\PaymentController::class, 'reconcile'])->whereUuid('order')->name('payments.reconcile');
+        });
         Route::get('companies/{company}/profile', [CompanyProfileController::class, 'edit'])->name('company-profile.edit');
         Route::patch('companies/{company}/profile', [CompanyProfileController::class, 'update'])
             ->middleware('throttle:20,1')->name('company-profile.update');
@@ -196,12 +205,16 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         Route::middleware('can:access-platform-admin')->prefix('platform-admin')->name('platform-admin.')->group(function () {
             Route::get('/', \App\Http\Controllers\PlatformAdminController::class)->name('index');
             Route::get('companies', [\App\Http\Controllers\PlatformModerationController::class, 'companies'])->name('companies');
+            Route::patch('companies/{company}/google-place', [\App\Http\Controllers\CompanyGoogleController::class, 'update'])
+                ->middleware(['password.confirm', 'throttle:10,1'])->name('google-place');
             Route::patch('companies/{company}/verification', [\App\Http\Controllers\PlatformModerationController::class, 'verify'])->middleware('throttle:30,1')->name('verify');
             Route::get('jobs', [\App\Http\Controllers\PlatformModerationController::class, 'jobs'])->name('jobs');
             Route::get('jobs/{job}', [\App\Http\Controllers\PlatformModerationController::class, 'job'])->withTrashed()->name('job');
             Route::patch('jobs/{job}/hold', [\App\Http\Controllers\PlatformModerationController::class, 'hold'])->withTrashed()->middleware('throttle:30,1')->name('hold');
             Route::get('reports', [\App\Http\Controllers\PlatformModerationController::class, 'reports'])->name('reports');
             Route::patch('reports/{report}', [\App\Http\Controllers\PlatformModerationController::class, 'resolve'])->middleware('throttle:30,1')->name('resolve');
+            Route::get('payments', [\App\Http\Controllers\PaymentController::class, 'admin'])->middleware('password.confirm')->name('payments');
+            Route::post('payments/default', [\App\Http\Controllers\PaymentController::class, 'setDefault'])->middleware(['password.confirm','throttle:10,1'])->name('payments.default');
             Route::get('audit', [\App\Http\Controllers\PlatformModerationController::class, 'audit'])->name('audit');
         });
         Route::resource("job.application", JobApplicationController::class)->only("create", "store");

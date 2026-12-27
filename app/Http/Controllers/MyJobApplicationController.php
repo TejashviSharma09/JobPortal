@@ -25,7 +25,11 @@ class MyJobApplicationController extends Controller
             ])
             ->latest()->orderByDesc('id')->paginate(15);
 
-        return view('my_job_application.index', compact('applications'));
+        if ($request->ajax() && $request->expectsJson()) {
+            return response()->json(['html' => view('my_job_application.application-rows', compact('applications'))->render(),
+                'next' => $applications->nextPageUrl()])->header('Cache-Control', 'private, no-store');
+        }
+        return response()->view('my_job_application.index', compact('applications'))->header('Cache-Control', 'private, no-store');
     }
 
     public function history(JobApplication $myJobApplication)

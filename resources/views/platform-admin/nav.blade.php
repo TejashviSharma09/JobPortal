@@ -4,5 +4,6 @@
     <a class="underline" href="{{ route('platform-admin.jobs') }}">{{ __('Jobs') }}</a>
     <a class="underline" href="{{ route('platform-admin.reports') }}">{{ __('Reports') }}</a>
     <a class="underline" href="{{ route('platform-admin.audit') }}">{{ __('Audit history') }}</a>
+    <a class="underline" href="{{ route('platform-admin.payments') }}">{{ __('Payments') }}</a>
 </nav>
 @include('discovery.errors')

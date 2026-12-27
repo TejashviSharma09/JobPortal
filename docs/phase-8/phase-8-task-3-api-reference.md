@@ -231,3 +231,7 @@ The existing feature tests remain the regression suite. Formal contract testing,
 See [search, webhooks and recruitment integrations](phase-8-tasks-6-8-search-webhooks-calendar.md)
 for the bounded v1 job search endpoint, signed partner webhook protocol,
 Google Calendar OAuth and deployment/recovery commands.
+
+## Payment webhooks and application AJAX
+See [Phase 8 completion](phase-8-final-payments-discovery.md) for provider-signed
+payment webhook paths, AJAX application fragments, reconciliation and setup.

@@ -47,6 +47,7 @@ class ModeratePlatform
             $this->save($company->forceFill([
                 'verified_at' => $verified ? now() : null, 'verified_by' => $verified ? $actor->id : null,
                 'verification_revision' => $revision + 1,
+                'google_place_id' => $verified ? $company->google_place_id : null,
             ]));
             AuditTrail::record($actor, $company->id, $verified ? 'company.verified' : 'company.verification_revoked', 'company', $company->id);
         }, 3);

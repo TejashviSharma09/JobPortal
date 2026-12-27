@@ -17,6 +17,7 @@ if (config('recruitment.scheduler_enabled')) {
     Schedule::call(fn () => \Illuminate\Support\Facades\DB::table('api_idempotency_keys')->where('expires_at', '<=', now())->delete())
         ->name('api-idempotency:prune')->hourly()->onOneServer()->withoutOverlapping(10);
     Schedule::command('search:reindex-public-jobs')->daily()->onOneServer()->withoutOverlapping(60);
+    Schedule::command('payments:reconcile')->everyMinute()->onOneServer()->withoutOverlapping(5);
     Schedule::command('calendar:dispatch')->everyMinute()->onOneServer()->withoutOverlapping(5);
     Schedule::command('webhooks:dispatch')->everyMinute()->onOneServer()->withoutOverlapping(5);
     Schedule::command('search:dispatch-recommendations')->hourly()->onOneServer()->withoutOverlapping(30);
