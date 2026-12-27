@@ -1,0 +1,27 @@
+<?php
+
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
+
+final class ProtectAuthTransport
+{
+    public function handle(Request $request, Closure $next): Response
+    {
+        if (!$request->is('sanctum/*', 'oauth/*', 'social/*', 'security/*',
+            'api/v1/me*', 'api/v1/session/*', 'api/v1/partner/*')) {
+            return $next($request);
+        }
+
+        if (app()->bound('debugbar') && config('debugbar.enabled') !== false) {
+            app('debugbar')->disable();
+        }
+        $response = $next($request);
+        $response->headers->set('Cache-Control', 'no-store, private');
+        $response->headers->set('Referrer-Policy', $request->routeIs('security.api-demo') ? 'same-origin' : 'no-referrer');
+
+        return $response;
+    }
+}

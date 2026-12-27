@@ -36,6 +36,15 @@
 
         </form>
 
+        @error('social') <p class="text-red-600">{{ $message }}</p> @enderror
+        @foreach (\App\Http\Controllers\Auth\SocialController::PROVIDERS as $provider)
+            @if (\App\Http\Controllers\Auth\SocialController::available($provider))
+                <form method="POST" action="{{ route('social.login', $provider) }}" class="mt-3">
+                    @csrf
+                    <x-button class="w-full">{{ __('Sign in with :provider', ['provider' => ucfirst($provider)]) }}</x-button>
+                </form>
+            @endif
+        @endforeach
         <p class="mt-6 text-center text-sm">
             {{ __('New here?') }} <a class="text-indigo-600 hover:underline" href="{{ route('register') }}">{{ __('Create an account') }}</a>
         </p>

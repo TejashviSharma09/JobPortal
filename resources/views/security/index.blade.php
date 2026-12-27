@@ -57,6 +57,9 @@
                 <x-button>{{ __('Revoke other sessions') }}</x-button>
             </form>
         </section>
+        @if (auth()->user()->hasVerifiedEmail())
+            <a class="block text-indigo-600 hover:underline" href="{{ route('security.integrations') }}">{{ __('Account integrations') }}</a>
+        @endif
         <a class="text-indigo-600 hover:underline" href="{{ route('profile.edit') }}">{{ __('My Profile') }}</a>
     </x-card>
 </x-layout>

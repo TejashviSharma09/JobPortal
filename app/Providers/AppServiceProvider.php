@@ -3,6 +3,12 @@
 namespace App\Providers;
 
 use App\Models\User;
+use App\Models\PersonalAccessToken;
+use App\Services\Auth\AccountTokens;
+use App\Services\Auth\LockedAuthCodeRepository;
+use App\Services\Auth\LockedRefreshTokenRepository;
+use Laravel\Passport\Passport;
+use Laravel\Sanctum\Sanctum;
 use App\Services\RecruitmentCache;
 use App\Services\Auth\SessionSecurity;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -22,6 +28,9 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->scoped(RecruitmentCache::class);
+        Passport::ignoreRoutes();
+        $this->app->bind(\Laravel\Passport\Bridge\AuthCodeRepository::class, LockedAuthCodeRepository::class);
+        $this->app->bind(\Laravel\Passport\Bridge\RefreshTokenRepository::class, LockedRefreshTokenRepository::class);
     }
 
     /**
@@ -29,6 +38,21 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+
+        Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);
+        Passport::tokensCan([
+            AccountTokens::PARTNER_JOBS => 'Read authorized company job listings',
+            AccountTokens::PARTNER_STATUS => 'Read integration availability',
+        ]);
+        Passport::tokensExpireIn(new \DateInterval('PT15M'));
+        Passport::clientCredentialsTokensExpireIn(new \DateInterval('PT10M'));
+        Passport::refreshTokensExpireIn(new \DateInterval('P7D'));
+        Passport::authorizationView('oauth.authorize');
+
+        RateLimiter::for('partner-token', fn (Request $request) => Limit::perMinute(30)->by('partner:'.$request->ip()));
+        RateLimiter::for('social', fn (Request $request) => Limit::perMinute(20)->by('social:'.$request->ip()));
+        RateLimiter::for('private-api', fn (Request $request) =>
+            Limit::perMinute(60)->by('private-api:'.($request->user()?->id ?? $request->ip())));
 
         // Fail fast on accidental N1 queries in development and tests.
         Model::preventLazyLoading($this->app->environment(['local', 'testing']));

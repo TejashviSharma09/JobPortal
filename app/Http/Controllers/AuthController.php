@@ -59,13 +59,7 @@ class AuthController extends Controller
         }
 
         if ($user->twoFactorEnabled()) {
-            $request->session()->regenerate(true);
-            $request->session()->forget([SessionSecurity::VERSION, SessionSecurity::MFA_USER, SessionSecurity::SETUP, 'auth.password_confirmed_at']);
-            $request->session()->put(SessionSecurity::PENDING, [
-                'user_id' => (int) $user->id,
-                'version' => (int) $user->auth_version,
-                'expires_at' => now()->addMinutes(5)->timestamp,
-            ]);
+            $security->beginChallenge($request, $user);
 
             return redirect()->route('two-factor.challenge');
         }

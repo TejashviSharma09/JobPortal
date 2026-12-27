@@ -6,6 +6,9 @@ use App\Http\Controllers\EmailVerificationController;
 use App\Http\Controllers\PasswordResetController;
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\Auth\IntegrationController;
+use App\Http\Controllers\Auth\PersonalTokenController;
+use App\Http\Controllers\Auth\SocialController;
 use App\Http\Controllers\AccountSecurityController;
 use App\Http\Controllers\ConfirmPasswordController;
 use App\Http\Controllers\TwoFactorChallengeController;
@@ -41,6 +44,9 @@ Route::resource("jobs", JobController::class)->only(["index", "show"]);
 Route::post('preferences/locale', [\App\Http\Controllers\LocaleController::class, 'update'])
     ->middleware(['auth.session', 'throttle:20,1'])->name('locale.update');
 
+Route::get('social/{provider}/callback', [SocialController::class, 'callback'])
+    ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->name('social.callback');
+
 Route::middleware("guest")->group(function() {
     Route::get("login", fn() => to_route("auth.create"))->name("login"); 
     
@@ -51,6 +57,8 @@ Route::middleware("guest")->group(function() {
     Route::post('auth', [AuthController::class, 'store'])
         ->middleware('throttle:login')
         ->name('auth.store');
+    Route::post('social/{provider}/login', [SocialController::class, 'login'])
+        ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->name('social.login');
 
     Route::get('two-factor-challenge', [TwoFactorChallengeController::class, 'create'])
         ->name('two-factor.challenge');
@@ -78,6 +86,17 @@ Route::middleware(["auth", "auth.session"])->group(function() {
 
     Route::prefix('security')->name('security.')->middleware('password.confirm')->group(function () {
         Route::get('/', [AccountSecurityController::class, 'index'])->name('index');
+        Route::middleware('verified')->group(function () {
+            Route::get('integrations', [IntegrationController::class, 'index'])->name('integrations');
+            Route::get('api-demo', [IntegrationController::class, 'demo'])->name('api-demo');
+            Route::middleware('throttle:account-security')->group(function () {
+                Route::post('tokens', [PersonalTokenController::class, 'store'])->name('tokens.store');
+                Route::delete('tokens/{token}', [PersonalTokenController::class, 'destroy'])->whereNumber('token')->name('tokens.destroy');
+                Route::post('social/{provider}/link', [SocialController::class, 'link'])->whereIn('provider', SocialController::PROVIDERS)->name('social.link');
+                Route::delete('social/{provider}', [SocialController::class, 'unlink'])->whereIn('provider', SocialController::PROVIDERS)->name('social.unlink');
+                Route::delete('partner/{client}', [IntegrationController::class, 'revokePartner'])->whereUuid('client')->name('partner.revoke');
+            });
+        });
         Route::middleware('throttle:account-security')->group(function () {
             Route::post('two-factor', [AccountSecurityController::class, 'setup'])->name('two-factor.setup');
             Route::post('two-factor/confirm', [AccountSecurityController::class, 'confirm'])->name('two-factor.confirm');

@@ -1,9 +1,26 @@
 <?php
 
 use App\Http\Controllers\Api\V1\JobController;
+use App\Http\Controllers\Api\V1\AccountController;
+use App\Http\Controllers\Api\V1\PartnerController;
+use App\Http\Middleware\EnsureSanctumAccount;
+use App\Http\Middleware\EnsurePartnerOAuthEnabled;
+use App\Http\Middleware\VerifyPartnerToken;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->name('api.v1.')->middleware('throttle:public-api')->group(function () {
     Route::get('jobs', [JobController::class, 'index'])->name('jobs.index');
     Route::get('jobs/{job}', [JobController::class, 'show'])->whereNumber('job')->name('jobs.show');
+});
+
+Route::prefix('v1')->name('api.v1.')->middleware(['auth:sanctum', 'throttle:private-api'])->group(function () {
+    Route::get('me', [AccountController::class, 'show'])->middleware(EnsureSanctumAccount::class.':profile:read')->name('me');
+    Route::get('me/saved-jobs', [AccountController::class, 'savedJobs'])->middleware(EnsureSanctumAccount::class.':saved-jobs:read')->name('me.saved-jobs');
+    Route::post('session/check', [AccountController::class, 'checkSession'])->middleware(EnsureSanctumAccount::class.':profile:read')->name('session.check');
+});
+Route::prefix('v1/partner')->name('api.v1.partner.')->middleware([EnsurePartnerOAuthEnabled::class, 'throttle:partner-token'])->group(function () {
+    Route::get('companies/{company}/jobs', [PartnerController::class, 'jobs'])->whereNumber('company')
+        ->middleware(VerifyPartnerToken::class.':user,partner:jobs:read')->name('jobs');
+    Route::get('status', [PartnerController::class, 'status'])
+        ->middleware(VerifyPartnerToken::class.':machine,partner:status')->name('status');
 });

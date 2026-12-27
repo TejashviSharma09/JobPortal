@@ -18,6 +18,20 @@ final class SessionSecurity
     public const PENDING = 'auth.pending_two_factor';
     public const SETUP = 'auth.two_factor_setup';
 
+    public function beginChallenge(Request $request, User $user): void
+    {
+        if (!$user->twoFactorEnabled()) {
+            throw new LogicException('A confirmed factor is required.');
+        }
+        $request->session()->regenerate(true);
+        $request->session()->forget([self::VERSION, self::MFA_USER, self::SETUP, 'auth.password_confirmed_at']);
+        $request->session()->put(self::PENDING, [
+            'user_id' => (int) $user->id,
+            'version' => (int) $user->auth_version,
+            'expires_at' => now()->addMinutes(5)->timestamp,
+        ]);
+    }
+
     public static function guard(): SessionGuard
     {
         return Auth::guard('web');
@@ -28,7 +42,7 @@ final class SessionSecurity
     public function mark(Request $request, User $user): void
     {
         $request->session()->put(self::VERSION, (int) $user->auth_version);
-        $request->session()->forget([self::PENDING, self::MFA_USER, self::SETUP]);
+        $request->session()->forget([self::PENDING, self::MFA_USER, self::SETUP, 'partner.consent', 'authToken', 'authRequest', 'social.intent', 'state']);
         if ($user->twoFactorEnabled()) {
             $request->session()->put(self::MFA_USER, (int) $user->id);
         }
@@ -72,6 +86,8 @@ final class SessionSecurity
             'auth_version' => (int) $user->auth_version + 1,
             'remember_token' => Str::random(60),
         ])->saveOrFail();
+
+        app(AccountTokens::class)->revokeAll($user);
 
         if (config('session.driver') === 'database') {
             DB::connection(config('session.connection'))->table(config('session.table'))

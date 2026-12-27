@@ -18,7 +18,7 @@ class EnsureCurrentWebSession
         // even when a developer has enabled the optional Debugbar package.
         if ($request->is('auth', 'auth/*', 'login', 'logout', 'register', 'forgot-password',
             'reset-password', 'reset-password/*', 'confirm-password', 'two-factor-challenge',
-            'security', 'security/*', 'profile', 'profile/*')
+            'security', 'security/*', 'profile', 'profile/*', 'social/*', 'oauth/*', 'api/v1/me*', 'api/v1/session/*')
             && app()->bound('debugbar') && config('debugbar.enabled') !== false) {
             app('debugbar')->disable();
         }
