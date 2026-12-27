@@ -79,11 +79,18 @@ class CompanyRecruitmentQueries
         // Authorization is always live, including on a cache hit.
         Gate::forUser($actor)->authorize('viewRecruitment', $company);
 
-        return app(RecruitmentCache::class)->remember(
+        $counts = app(RecruitmentCache::class)->remember(
             'company:counts:'.$company->id,
             config('recruitment_cache.counts_ttl'),
             fn () => $this->loadCounts($company),
         );
+        // Prior-release cache entries may omit newly introduced status keys.
+        $counts['statuses'] = array_replace(
+            array_fill_keys(array_column(ApplicationStatus::cases(), 'value'), 0),
+            $counts['statuses'],
+        );
+
+        return $counts;
     }
 
     private function loadCounts(Company $company): array

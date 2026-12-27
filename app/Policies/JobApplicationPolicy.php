@@ -54,13 +54,28 @@ class JobApplicationPolicy
         return $user->hasVerifiedEmail() && (int) $user->id === (int) $jobApplication->user_id;
     }
 
+    // Internal recruitment material is never available to the applicant,
+    // even if they also have a recruiting membership in this company.
+    public function viewRecruitmentDetails(User $user, JobApplication $jobApplication): bool
+    {
+        return $user->hasVerifiedEmail() && (int) $user->id !== (int) $jobApplication->user_id
+            && $jobApplication->job()->tenantResolved()
+                ->whereHas('company.memberships', fn ($membership) =>
+                    $membership->recruiting()->where('user_id', $user->id))->exists();
+    }
+
     public function transitionStatus(User $user, JobApplication $jobApplication): bool
     {
-        return $user->hasVerifiedEmail()
+        return $user->hasVerifiedEmail() && (int) $user->id !== (int) $jobApplication->user_id
             && $jobApplication->job()->tenantResolved()
                 ->whereNull('job_listings.deleted_at')
                 ->whereHas('company.memberships', fn ($membership) =>
                     $membership->recruiting()->where('user_id', $user->id))->exists();
+    }
+
+    public function reviewCandidate(User $user, JobApplication $jobApplication): bool
+    {
+        return !$jobApplication->status->isTerminal() && $this->transitionStatus($user, $jobApplication);
     }
 
     public function withdraw(User $user, JobApplication $jobApplication): bool

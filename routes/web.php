@@ -21,6 +21,7 @@ use App\Http\Controllers\EmployerController;
 use App\Http\Controllers\EmployerJobPostController;
 use App\Http\Controllers\JobApplicationController;
 use App\Http\Controllers\ApplicationStatusController;
+use App\Http\Controllers\ApplicationReviewController;
 use App\Http\Controllers\JobController;
 use App\Http\Controllers\JobLifecycleController;
 use App\Http\Controllers\MyJobApplicationController;
@@ -121,6 +122,15 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             ->name('my-job-applications.withdraw');
 
         Route::resource("employer", EmployerController::class)->only("create", "store"); 
+        Route::get('job-applications/{jobApplication}/review', [ApplicationReviewController::class, 'show'])
+            ->name('job-applications.review');
+        Route::post('job-applications/{jobApplication}/notes', [ApplicationReviewController::class, 'note'])
+            ->middleware('throttle:30,1')->name('job-applications.notes.store');
+        Route::put('job-applications/{jobApplication}/evaluation', [ApplicationReviewController::class, 'evaluate'])
+            ->middleware('throttle:30,1')->name('job-applications.evaluation.save');
+        Route::patch('employer-job-post/{job}/applications/bulk-status', [ApplicationStatusController::class, 'bulk'])
+            ->middleware('throttle:10,1')->name('employer-job-post.applications.bulk-status');
+
         Route::patch('job-applications/{jobApplication}/status', [ApplicationStatusController::class, 'update'])
             ->middleware('throttle:60,1')->name('job-applications.status.update');
         Route::get("job-applications/{jobApplication}/cv", CvDownloadController::class)->name("job-applications.cv.download");

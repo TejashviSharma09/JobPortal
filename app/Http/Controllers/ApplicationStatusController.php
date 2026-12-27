@@ -5,10 +5,20 @@ namespace App\Http\Controllers;
 use App\Actions\TransitionApplicationStatus;
 use App\Enums\ApplicationStatus;
 use App\Http\Requests\UpdateApplicationStatusRequest;
+use App\Http\Requests\BulkApplicationStatusRequest;
+use App\Models\Job;
 use App\Models\JobApplication;
 
 class ApplicationStatusController extends Controller
 {
+    public function bulk(BulkApplicationStatusRequest $request, Job $job, TransitionApplicationStatus $action)
+    {
+        $expected = array_map(fn ($status) => ApplicationStatus::from($status), $request->validated('applications'));
+        $count = $action->bulk($request->user(), $job, $expected, ApplicationStatus::from($request->validated('status')));
+
+        return to_route('employer-job-post.applications', $job)->with('success', "{$count} application(s) updated.");
+    }
+
     public function update(UpdateApplicationStatusRequest $request, JobApplication $jobApplication, TransitionApplicationStatus $action)
     {
         $action->execute(
