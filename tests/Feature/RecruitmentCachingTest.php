@@ -14,7 +14,8 @@ use App\Services\CompanyRecruitmentQueries;
 use App\Services\PublicJobCatalogue;
 use App\Services\RecruitmentCache;
 use Illuminate\Auth\Access\AuthorizationException;
-use Illuminate\Foundation\Testing\DatabaseMigrations;
+// use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Tests\Concerns\FreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -25,7 +26,8 @@ use Tests\TestCase;
 
 class RecruitmentCachingTest extends TestCase
 {
-    use DatabaseMigrations;
+    // use DatabaseMigrations;
+    use FreshDatabase;
 
     protected function setUp(): void
     {

@@ -13,7 +13,7 @@ class CandidateProfileController extends Controller
 {
     public function edit(Request $request)
     {
-        $profile = $request->user()->candidateProfile()->with('skills:id,name')->first();
+        $profile = $request->user()->candidateProfile()->with(['skills:id,name', 'educations', 'workExperiences'])->first();
         $selectedSkills = $profile?->skills->modelKeys() ?? [];
         $skills = Skill::orderBy('name')->orderBy('id')->limit(100)->get()
             ->merge(Skill::whereIn('id', $selectedSkills)->get())->sortBy('name');
@@ -31,7 +31,7 @@ class CandidateProfileController extends Controller
             $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
             abort_unless($user->hasVerifiedEmail(), 403);
             $profile = $user->candidateProfile()->firstOrNew([]);
-            $profile->fill($request->safe()->only(['headline', 'location_id', 'experience_months']));
+            $profile->fill($request->safe()->only(['headline', 'location_id', 'experience_months', 'visibility']));
             if (!$profile->saveOrFail()) {
                 throw new \RuntimeException('Candidate profile could not be saved.');
             }

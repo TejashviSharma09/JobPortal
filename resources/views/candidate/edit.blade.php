@@ -22,6 +22,15 @@
                 </select>
                 @error('location_id') <p class="text-sm text-red-600">{{ $message }}</p> @enderror
             </div>
+            <div>
+                <label for="visibility" class="block text-sm font-medium">Profile visibility</label>
+                <select name="visibility" id="visibility" class="w-full rounded border border-slate-300 bg-white p-2">
+                    <option value="private" @selected(old('visibility', $profile?->visibility?->value ?? 'private') === 'private')>Private (only you)</option>
+                    <option value="recruiters" @selected(old('visibility', $profile?->visibility?->value) === 'recruiters')>Recruiters (opt in)</option>
+                </select>
+                <p class="mt-1 text-sm text-slate-600">Opting in shares your name, headline, location, skills, education and work history with active recruiters. Your contact details and saved resumes stay private. Submitted CVs and application records remain available under existing application permissions regardless of this setting.</p>
+                @error('visibility') <p class="text-sm text-red-600">{{ $message }}</p> @enderror
+            </div>
             <fieldset>
                 <legend class="mb-2 text-sm font-medium">Skills (up to 50)</legend>
                 <input type="hidden" name="skills_present" value="1">
@@ -45,6 +54,9 @@
             <x-button>Save profile</x-button>
         </form>
     </x-card>
+
+    @include('candidate.history-section', ['kind' => 'education', 'heading' => 'Education', 'entries' => $profile?->educations ?? collect(), 'fields' => ['institution' => 'Institution', 'qualification' => 'Qualification']])
+    @include('candidate.history-section', ['kind' => 'work', 'heading' => 'Work experience', 'entries' => $profile?->workExperiences ?? collect(), 'fields' => ['employer' => 'Employer', 'title' => 'Job title']])
 
     <x-card>
         <h2 class="mb-2 text-lg font-medium">Saved resumes</h2>

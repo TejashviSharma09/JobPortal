@@ -83,6 +83,11 @@ class User extends Authenticatable implements MustVerifyEmail
             ->wherePivotIn('role', MembershipRole::recruitingValues());
     }
 
+    public function savedJobs(): HasMany
+    {
+        return $this->hasMany(SavedJob::class);
+    }
+
     public function resumes(): HasManyThrough
     {
         return $this->hasManyThrough(Resume::class, CandidateProfile::class);

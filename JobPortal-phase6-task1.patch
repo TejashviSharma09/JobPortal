@@ -1,0 +1,1057 @@
+diff --git a/app/Enums/CandidateVisibility.php b/app/Enums/CandidateVisibility.php
+new file mode 100644
+index 0000000..8ad8ec9
+--- /dev/null
++++ b/app/Enums/CandidateVisibility.php
+@@ -0,0 +1,9 @@
++<?php
++
++namespace App\Enums;
++
++enum CandidateVisibility: string
++{
++    case Private = 'private';
++    case Recruiters = 'recruiters';
++}
+diff --git a/app/Http/Controllers/CandidateHistoryController.php b/app/Http/Controllers/CandidateHistoryController.php
+new file mode 100644
+index 0000000..b349e42
+--- /dev/null
++++ b/app/Http/Controllers/CandidateHistoryController.php
+@@ -0,0 +1,77 @@
++<?php
++
++namespace App\Http\Controllers;
++
++use App\Http\Requests\CandidateHistoryRequest;
++use App\Models\CandidateProfile;
++use App\Models\User;
++use Illuminate\Database\Eloquent\Relations\HasMany;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Validation\ValidationException;
++use RuntimeException;
++
++class CandidateHistoryController extends Controller
++{
++    public function store(CandidateHistoryRequest $request, string $kind)
++    {
++        DB::transaction(function () use ($request, $kind) {
++            $user = $this->lockedActor($request);
++            $profile = $user->candidateProfile()->firstOrNew([]);
++            if (!$profile->exists && !$profile->saveOrFail()) {
++                throw new RuntimeException('Candidate profile could not be saved.');
++            }
++
++            $entries = $this->entries($profile, $kind);
++            if ($entries->count() >= 20) {
++                throw ValidationException::withMessages(['history' => 'You can save up to 20 entries per section.']);
++            }
++            if (!$entries->make($request->validated())->saveOrFail()) {
++                throw new RuntimeException('Candidate history could not be saved.');
++            }
++        });
++
++        return to_route('candidate-profile.edit')->with('success', 'History entry added.');
++    }
++
++    public function update(CandidateHistoryRequest $request, string $kind, int $entry)
++    {
++        DB::transaction(function () use ($request, $kind, $entry) {
++            $profile = $this->lockedActor($request)->candidateProfile()->firstOrFail();
++            $record = $this->entries($profile, $kind)->findOrFail($entry);
++            if (!$record->fill($request->validated())->saveOrFail()) {
++                throw new RuntimeException('Candidate history could not be saved.');
++            }
++        });
++
++        return to_route('candidate-profile.edit')->with('success', 'History entry updated.');
++    }
++
++    public function destroy(Request $request, string $kind, int $entry)
++    {
++        DB::transaction(function () use ($request, $kind, $entry) {
++            $profile = $this->lockedActor($request)->candidateProfile()->firstOrFail();
++            if (!$this->entries($profile, $kind)->findOrFail($entry)->delete()) {
++                throw new RuntimeException('Candidate history could not be removed.');
++            }
++        });
++
++        return to_route('candidate-profile.edit')->with('success', 'History entry removed.');
++    }
++
++    private function lockedActor(Request $request): User
++    {
++        $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
++        abort_unless($user->hasVerifiedEmail(), 403);
++
++        return $user;
++    }
++
++    private function entries(CandidateProfile $profile, string $kind): HasMany
++    {
++        return match ($kind) {
++            'education' => $profile->educations(),
++            'work' => $profile->workExperiences(),
++        };
++    }
++}
+diff --git a/app/Http/Controllers/CandidateProfileController.php b/app/Http/Controllers/CandidateProfileController.php
+index ccc5dbe..5f5f861 100644
+--- a/app/Http/Controllers/CandidateProfileController.php
++++ b/app/Http/Controllers/CandidateProfileController.php
+@@ -13,7 +13,7 @@ class CandidateProfileController extends Controller
+ {
+     public function edit(Request $request)
+     {
+-        $profile = $request->user()->candidateProfile()->with('skills:id,name')->first();
++        $profile = $request->user()->candidateProfile()->with(['skills:id,name', 'educations', 'workExperiences'])->first();
+         $selectedSkills = $profile?->skills->modelKeys() ?? [];
+         $skills = Skill::orderBy('name')->orderBy('id')->limit(100)->get()
+             ->merge(Skill::whereIn('id', $selectedSkills)->get())->sortBy('name');
+@@ -31,7 +31,7 @@ public function update(UpdateCandidateProfileRequest $request)
+             $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
+             abort_unless($user->hasVerifiedEmail(), 403);
+             $profile = $user->candidateProfile()->firstOrNew([]);
+-            $profile->fill($request->safe()->only(['headline', 'location_id', 'experience_months']));
++            $profile->fill($request->safe()->only(['headline', 'location_id', 'experience_months', 'visibility']));
+             if (!$profile->saveOrFail()) {
+                 throw new \RuntimeException('Candidate profile could not be saved.');
+             }
+diff --git a/app/Http/Controllers/JobController.php b/app/Http/Controllers/JobController.php
+index a769bc5..87f80ee 100644
+--- a/app/Http/Controllers/JobController.php
++++ b/app/Http/Controllers/JobController.php
+@@ -33,7 +33,9 @@ public function show(Job $job, PublicJobCatalogue $catalogue)
+         $job->load(['company', 'categoryRecord', 'locationRecord']);
+         $relatedJobs = $catalogue->related($job);
+ 
+-        return view('jobs.show', compact('job', 'relatedJobs'));
++        $isSaved = auth()->user()?->savedJobs()->where('job_id', $job->id)->exists() ?? false;
++
++        return view('jobs.show', compact('job', 'relatedJobs', 'isSaved'));
+     }
+ 
+ }
+diff --git a/app/Http/Controllers/RecruiterCandidateProfileController.php b/app/Http/Controllers/RecruiterCandidateProfileController.php
+new file mode 100644
+index 0000000..095f41a
+--- /dev/null
++++ b/app/Http/Controllers/RecruiterCandidateProfileController.php
+@@ -0,0 +1,23 @@
++<?php
++
++namespace App\Http\Controllers;
++
++use App\Models\CandidateProfile;
++use App\Models\Company;
++
++class RecruiterCandidateProfileController extends Controller
++{
++    public function show(Company $company, CandidateProfile $candidateProfile)
++    {
++        $this->authorize('viewForRecruitment', [$candidateProfile, $company]);
++
++        // No resumes, contact details or application history in this view.
++        $profile = CandidateProfile::discoverable()->with([
++            'user:id,name', 'location:id,city,region,country_code', 'skills:id,name',
++            'educations', 'workExperiences',
++        ])->findOrFail($candidateProfile->id);
++
++        return response()->view('candidate.recruiter-show', compact('profile'))
++            ->header('Cache-Control', 'private, no-store');
++    }
++}
+diff --git a/app/Http/Controllers/SavedJobController.php b/app/Http/Controllers/SavedJobController.php
+new file mode 100644
+index 0000000..06e0236
+--- /dev/null
++++ b/app/Http/Controllers/SavedJobController.php
+@@ -0,0 +1,47 @@
++<?php
++
++namespace App\Http\Controllers;
++
++use App\Models\Job;
++use App\Models\SavedJob;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++
++class SavedJobController extends Controller
++{
++    public function index(Request $request)
++    {
++        // Keep bookmarks removable even after a listing becomes unavailable.
++        $savedJobs = $request->user()->savedJobs()->with([
++            'job' => fn ($query) => $query->publiclyVisible()->cardColumns(),
++            'job.company:id,name',
++            'job.employer:id,company_name,company_id',
++            'job.categoryRecord:id,name',
++            'job.locationRecord:id,country_code,region,city',
++        ])->orderByDesc('id')->paginate(15);
++
++        return response()->view('candidate.saved-jobs', compact('savedJobs'))
++            ->header('Cache-Control', 'private, no-store');
++    }
++
++    public function store(Request $request, Job $job)
++    {
++        DB::transaction(function () use ($request, $job) {
++            Job::publiclyVisible()->whereKey($job->id)->lockForUpdate()->firstOrFail();
++
++            SavedJob::upsert([
++                ['user_id' => $request->user()->id, 'job_id' => $job->id],
++            ], ['user_id', 'job_id'], ['updated_at']);
++        });
++
++        return to_route('saved-jobs.index')->with('success', 'Job saved.');
++    }
++
++    public function destroy(Request $request, int $jobId)
++    {
++        // Intentionally no Job binding: archived/unpublished jobs can be removed.
++        $request->user()->savedJobs()->where('job_id', $jobId)->delete();
++
++        return to_route('saved-jobs.index')->with('success', 'Job removed from saved jobs.');
++    }
++}
+diff --git a/app/Http/Requests/CandidateHistoryRequest.php b/app/Http/Requests/CandidateHistoryRequest.php
+new file mode 100644
+index 0000000..54d2cea
+--- /dev/null
++++ b/app/Http/Requests/CandidateHistoryRequest.php
+@@ -0,0 +1,26 @@
++<?php
++
++namespace App\Http\Requests;
++
++use Illuminate\Foundation\Http\FormRequest;
++
++class CandidateHistoryRequest extends FormRequest
++{
++    public function authorize(): bool
++    {
++        return $this->user()?->hasVerifiedEmail() ?? false;
++    }
++
++    public function rules(): array
++    {
++        $fields = $this->route('kind') === 'education'
++            ? ['institution', 'qualification'] : ['employer', 'title'];
++
++        return [
++            $fields[0] => ['required', 'string', 'max:255'],
++            $fields[1] => ['required', 'string', 'max:255'],
++            'started_on' => ['required', 'date_format:Y-m-d', 'after_or_equal:1900-01-01', 'before_or_equal:today'],
++            'ended_on' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:started_on', 'before_or_equal:today'],
++        ];
++    }
++}
+diff --git a/app/Http/Requests/UpdateCandidateProfileRequest.php b/app/Http/Requests/UpdateCandidateProfileRequest.php
+index dbfcf3d..b289bb2 100644
+--- a/app/Http/Requests/UpdateCandidateProfileRequest.php
++++ b/app/Http/Requests/UpdateCandidateProfileRequest.php
+@@ -2,6 +2,8 @@
+ 
+ namespace App\Http\Requests;
+ 
++use App\Enums\CandidateVisibility;
++use Illuminate\Validation\Rule;
+ use Illuminate\Foundation\Http\FormRequest;
+ 
+ class UpdateCandidateProfileRequest extends FormRequest
+@@ -14,6 +16,7 @@ public function authorize(): bool
+     public function rules(): array
+     {
+         return [
++            'visibility' => ['sometimes', 'required', Rule::enum(CandidateVisibility::class)],
+             'headline' => ['nullable', 'string', 'max:255'],
+             'location_id' => ['nullable', 'integer', 'exists:locations,id'],
+             'experience_months' => ['nullable', 'integer', 'min:0', 'max:720'],
+diff --git a/app/Models/CandidateEducation.php b/app/Models/CandidateEducation.php
+new file mode 100644
+index 0000000..fdd151b
+--- /dev/null
++++ b/app/Models/CandidateEducation.php
+@@ -0,0 +1,23 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++
++class CandidateEducation extends Model
++{
++    protected $table = 'candidate_educations';
++
++    protected $fillable = ['institution', 'qualification', 'started_on', 'ended_on'];
++
++    protected function casts(): array
++    {
++        return ['started_on' => 'immutable_date', 'ended_on' => 'immutable_date'];
++    }
++
++    public function candidateProfile(): BelongsTo
++    {
++        return $this->belongsTo(CandidateProfile::class);
++    }
++}
+diff --git a/app/Models/CandidateProfile.php b/app/Models/CandidateProfile.php
+index bcc389c..eb68097 100644
+--- a/app/Models/CandidateProfile.php
++++ b/app/Models/CandidateProfile.php
+@@ -1,6 +1,8 @@
+ <?php
+ namespace App\Models;
+ 
++use App\Enums\CandidateVisibility;
++use Illuminate\Database\Eloquent\Builder;
+ use Illuminate\Database\Eloquent\Factories\HasFactory;
+ use Illuminate\Database\Eloquent\Model;
+ use Illuminate\Database\Eloquent\Relations\BelongsTo;
+@@ -11,12 +13,15 @@ class CandidateProfile extends Model
+ {
+     use HasFactory; 
+     
+-    protected $fillable = ['headline', 'location_id', 'experience_months'];
++    protected $fillable = ['headline', 'location_id', 'experience_months', 'visibility'];
++
++    protected $attributes = ['visibility' => 'private'];
+ 
+     protected function casts(): array
+     {
+         return [
+             'experience_months' => 'integer',
++            'visibility' => CandidateVisibility::class,
+         ];
+     }
+ 
+@@ -36,6 +41,23 @@ public function skills(): BelongsToMany
+             ->withTimestamps();
+     }
+ 
++    // Use this scope for recruiter-facing queries, never for owner editing.
++    public function scopeDiscoverable(Builder $query): Builder
++    {
++        return $query->where('candidate_profiles.visibility', CandidateVisibility::Recruiters->value)
++            ->whereHas('user', fn (Builder $user) => $user->whereNotNull('email_verified_at'));
++    }
++
++    public function educations(): HasMany
++    {
++        return $this->hasMany(CandidateEducation::class)->orderByDesc('started_on')->orderByDesc('id');
++    }
++
++    public function workExperiences(): HasMany
++    {
++        return $this->hasMany(CandidateWorkExperience::class)->orderByDesc('started_on')->orderByDesc('id');
++    }
++
+     public function resumes(): HasMany
+     {
+         return $this->hasMany(Resume::class);
+diff --git a/app/Models/CandidateWorkExperience.php b/app/Models/CandidateWorkExperience.php
+new file mode 100644
+index 0000000..3fd6181
+--- /dev/null
++++ b/app/Models/CandidateWorkExperience.php
+@@ -0,0 +1,23 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++
++class CandidateWorkExperience extends Model
++{
++    protected $table = 'candidate_work_experiences';
++
++    protected $fillable = ['employer', 'title', 'started_on', 'ended_on'];
++
++    protected function casts(): array
++    {
++        return ['started_on' => 'immutable_date', 'ended_on' => 'immutable_date'];
++    }
++
++    public function candidateProfile(): BelongsTo
++    {
++        return $this->belongsTo(CandidateProfile::class);
++    }
++}
+diff --git a/app/Models/SavedJob.php b/app/Models/SavedJob.php
+new file mode 100644
+index 0000000..5c01734
+--- /dev/null
++++ b/app/Models/SavedJob.php
+@@ -0,0 +1,21 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++
++class SavedJob extends Model
++{
++    protected $guarded = ['*'];
++
++    public function user(): BelongsTo
++    {
++        return $this->belongsTo(User::class);
++    }
++
++    public function job(): BelongsTo
++    {
++        return $this->belongsTo(Job::class);
++    }
++}
+diff --git a/app/Models/User.php b/app/Models/User.php
+index bd3e1fd..c4ebf93 100644
+--- a/app/Models/User.php
++++ b/app/Models/User.php
+@@ -83,6 +83,11 @@ public function activeRecruitingCompanies(): BelongsToMany
+             ->wherePivotIn('role', MembershipRole::recruitingValues());
+     }
+ 
++    public function savedJobs(): HasMany
++    {
++        return $this->hasMany(SavedJob::class);
++    }
++
+     public function resumes(): HasManyThrough
+     {
+         return $this->hasManyThrough(Resume::class, CandidateProfile::class);
+diff --git a/app/Policies/CandidateProfilePolicy.php b/app/Policies/CandidateProfilePolicy.php
+new file mode 100644
+index 0000000..2723710
+--- /dev/null
++++ b/app/Policies/CandidateProfilePolicy.php
+@@ -0,0 +1,17 @@
++<?php
++
++namespace App\Policies;
++
++use App\Models\CandidateProfile;
++use App\Models\Company;
++use App\Models\User;
++use Illuminate\Support\Facades\Gate;
++
++class CandidateProfilePolicy
++{
++    public function viewForRecruitment(User $user, CandidateProfile $profile, Company $company): bool
++    {
++        return Gate::forUser($user)->allows('viewRecruitment', $company)
++            && CandidateProfile::discoverable()->whereKey($profile->id)->exists();
++    }
++}
+diff --git a/app/Services/CompanyRecruitmentQueries.php b/app/Services/CompanyRecruitmentQueries.php
+index 729222c..26b6eb4 100644
+--- a/app/Services/CompanyRecruitmentQueries.php
++++ b/app/Services/CompanyRecruitmentQueries.php
+@@ -108,7 +108,7 @@ public function jobApplications(User $actor, Job $job, ?ApplicationStatus $statu
+         return $job->jobApplications()
+             ->select(['id', 'job_id', 'user_id', 'status', 'withdrawn_at', 'expected_salary', 'expected_salary_amount', 'expected_salary_currency', 'expected_salary_period', 'cv_path', 'created_at'])
+             ->when($status, fn ($query) => $query->where('status', $status->value))
+-            ->with('user:id,name')
++            ->with(['user:id,name', 'user.candidateProfile' => fn ($query) => $query->discoverable()->select(['id', 'user_id'])])
+             ->orderByDesc('id')
+             ->cursorPaginate(10)->appends($status ? ['status' => $status->value] : []);
+     }
+@@ -130,9 +130,8 @@ public function applications(
+             ])
+             ->with(['user:id,name', 'job:id,title,company_id,deleted_at'])
+             ->when($skillSlug !== null, function ($query) use ($skillSlug) {
+-                $query->whereHas('user.candidateProfile.skills', function ($skills) use ($skillSlug) {
+-                    $skills->where('skills.slug', $skillSlug);
+-                });
++                $query->whereHas('user.candidateProfile', fn ($profile) => $profile->discoverable()
++                    ->whereHas('skills', fn ($skills) => $skills->where('skills.slug', $skillSlug)));
+             })
+             ->latest('job_applications.created_at')
+             ->orderByDesc('job_applications.id')
+diff --git a/database/migrations/2026_12_27_100000_complete_candidate_management.php b/database/migrations/2026_12_27_100000_complete_candidate_management.php
+new file mode 100644
+index 0000000..2a37b3b
+--- /dev/null
++++ b/database/migrations/2026_12_27_100000_complete_candidate_management.php
+@@ -0,0 +1,55 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::table('candidate_profiles', function (Blueprint $table) {
++            $table->string('visibility', 20)->default('private')->index();
++        });
++
++        Schema::create('candidate_educations', function (Blueprint $table) {
++            $table->id();
++            $table->foreignId('candidate_profile_id')->constrained()->cascadeOnDelete();
++            $table->string('institution');
++            $table->string('qualification');
++            $table->date('started_on');
++            $table->date('ended_on')->nullable();
++            $table->timestamps();
++        });
++
++        Schema::create('candidate_work_experiences', function (Blueprint $table) {
++            $table->id();
++            $table->foreignId('candidate_profile_id')->constrained()->cascadeOnDelete();
++            $table->string('employer');
++            $table->string('title');
++            $table->date('started_on');
++            $table->date('ended_on')->nullable();
++            $table->timestamps();
++        });
++
++        Schema::create('saved_jobs', function (Blueprint $table) {
++            $table->id();
++            $table->foreignId('user_id')->constrained()->cascadeOnDelete();
++            $table->foreignId('job_id')->constrained('job_listings')->cascadeOnDelete();
++            $table->timestamps();
++            $table->unique(['user_id', 'job_id']);
++            $table->index(['user_id', 'id']);
++        });
++    }
++
++    public function down(): void
++    {
++        Schema::dropIfExists('saved_jobs');
++        Schema::dropIfExists('candidate_work_experiences');
++        Schema::dropIfExists('candidate_educations');
++        Schema::table('candidate_profiles', function (Blueprint $table) {
++            $table->dropIndex(['visibility']);
++            $table->dropColumn('visibility');
++        });
++    }
++};
+diff --git a/docs/phase-6-task-1-candidate-management.md b/docs/phase-6-task-1-candidate-management.md
+new file mode 100644
+index 0000000..a39cb0d
+--- /dev/null
++++ b/docs/phase-6-task-1-candidate-management.md
+@@ -0,0 +1,29 @@
++# Phase 6 — Task 1: Candidate management
++
++Base: main commit `01988db` (Phase 5 Task 6).
++
++## What changed
++
++- Candidate education and work experience: normalized child tables; owner-scoped create, edit and delete. Dates must be non-future, and an end date must not precede the start. A blank end date represents an ongoing entry. Up to 20 records per section; profile/history creation is serialized using the existing user-row lock convention.
++- Privacy: all existing and new profiles default to private. The candidate may explicitly opt into recruiter visibility. Only a verified active recruiting member of the company in the route can view an opted-in, verified candidate's professional profile; the view does not expose emails, phone numbers, CVs, saved jobs or application history. Private profiles are excluded from the existing recruiter skill-filter query. Application-specific identity and CV permissions remain unchanged.
++- Saved jobs: a user-owned bookmark with a database unique constraint on user/job. Save is idempotent; only publicly visible jobs may be saved. The list is paginated, and unpublished, expired, closed or archived jobs no longer expose listing details. Such bookmarks remain removable.
++- Reused existing owner-only candidate profile editing, skill selection, multiple immutable private PDF resumes (including application snapshots), and application status history. The resume cap and immutability are unchanged.
++- Candidate search, saved searches, recommendations, alerts and Reverb are deferred to their assigned tasks. No new background infrastructure.
++
++## Apply and verify
++
++From the repository root, after applying the patch:
++
++```bash
++php artisan migrate
++php artisan test --filter=CandidateManagementTest
++php artisan test --filter=RecruitmentEssentialsTest
++php artisan test --filter=EloquentRelationshipsTest
++php artisan test
++```
++
++For production deployments, use the project's existing deployment process and back up the database before migrating. Rolling back this migration deletes the new history and bookmarks and removes the visibility preference.
++
++Manual checks: edit a profile, add/remove education and employment, opt into recruiter visibility then turn it off, save and remove a job, and verify an archived bookmark can be removed without revealing the listing. Confirm a recruiter from a different company cannot use the selected company's URL.
++
++The patch includes feature tests, but PHP/Composer are unavailable in the authoring workspace; execute the migration and tests in the local Laravel environment before merging.
+diff --git a/resources/views/candidate/edit.blade.php b/resources/views/candidate/edit.blade.php
+index b727207..af0d279 100644
+--- a/resources/views/candidate/edit.blade.php
++++ b/resources/views/candidate/edit.blade.php
+@@ -22,6 +22,15 @@
+                 </select>
+                 @error('location_id') <p class="text-sm text-red-600">{{ $message }}</p> @enderror
+             </div>
++            <div>
++                <label for="visibility" class="block text-sm font-medium">Profile visibility</label>
++                <select name="visibility" id="visibility" class="w-full rounded border border-slate-300 bg-white p-2">
++                    <option value="private" @selected(old('visibility', $profile?->visibility?->value ?? 'private') === 'private')>Private (only you)</option>
++                    <option value="recruiters" @selected(old('visibility', $profile?->visibility?->value) === 'recruiters')>Recruiters (opt in)</option>
++                </select>
++                <p class="mt-1 text-sm text-slate-600">Opting in shares your name, headline, location, skills, education and work history with active recruiters. Your contact details and saved resumes stay private. Submitted CVs and application records remain available under existing application permissions regardless of this setting.</p>
++                @error('visibility') <p class="text-sm text-red-600">{{ $message }}</p> @enderror
++            </div>
+             <fieldset>
+                 <legend class="mb-2 text-sm font-medium">Skills (up to 50)</legend>
+                 <input type="hidden" name="skills_present" value="1">
+@@ -46,6 +55,9 @@
+         </form>
+     </x-card>
+ 
++    @include('candidate.history-section', ['kind' => 'education', 'heading' => 'Education', 'entries' => $profile?->educations ?? collect(), 'fields' => ['institution' => 'Institution', 'qualification' => 'Qualification']])
++    @include('candidate.history-section', ['kind' => 'work', 'heading' => 'Work experience', 'entries' => $profile?->workExperiences ?? collect(), 'fields' => ['employer' => 'Employer', 'title' => 'Job title']])
++
+     <x-card>
+         <h2 class="mb-2 text-lg font-medium">Saved resumes</h2>
+         <p class="mb-4 text-sm">Private PDF files, up to 2 MB each. Save up to 20 resumes and choose one when applying for a job.</p>
+diff --git a/resources/views/candidate/history-form.blade.php b/resources/views/candidate/history-form.blade.php
+new file mode 100644
+index 0000000..ca08901
+--- /dev/null
++++ b/resources/views/candidate/history-form.blade.php
+@@ -0,0 +1,28 @@
++@php
++    $formKey = $kind . ':' . ($entry?->id ?? 'new');
++    $fromOld = old('history_form') === $formKey;
++@endphp
++<form method="POST" class="space-y-2" action="{{ $entry ? route('candidate-history.update', [$kind, $entry->id]) : route('candidate-history.store', $kind) }}">
++    @csrf
++    @if($entry) @method('PATCH') @endif
++    <input type="hidden" name="history_form" value="{{ $formKey }}">
++    @foreach($fields as $name => $label)
++        <label class="block text-sm">{{ $label }}
++            <input class="block w-full rounded border border-slate-300 p-2" name="{{ $name }}" maxlength="255" required
++                value="{{ $fromOld ? (is_scalar(old($name)) ? old($name) : '') : $entry?->{$name} }}">
++        </label>
++    @endforeach
++    <div class="grid grid-cols-2 gap-2">
++        <label class="block text-sm">Start date
++            <input class="block w-full rounded border border-slate-300 p-2" type="date" name="started_on" required
++                max="{{ now()->toDateString() }}" min="1900-01-01"
++                value="{{ $fromOld ? (is_scalar(old('started_on')) ? old('started_on') : '') : $entry?->started_on?->format('Y-m-d') }}">
++        </label>
++        <label class="block text-sm">End date (blank if ongoing)
++            <input class="block w-full rounded border border-slate-300 p-2" type="date" name="ended_on"
++                max="{{ now()->toDateString() }}" min="1900-01-01"
++                value="{{ $fromOld ? (is_scalar(old('ended_on')) ? old('ended_on') : '') : $entry?->ended_on?->format('Y-m-d') }}">
++        </label>
++    </div>
++    <x-button>{{ $entry ? 'Save changes' : 'Add entry' }}</x-button>
++</form>
+diff --git a/resources/views/candidate/history-section.blade.php b/resources/views/candidate/history-section.blade.php
+new file mode 100644
+index 0000000..ff79f84
+--- /dev/null
++++ b/resources/views/candidate/history-section.blade.php
+@@ -0,0 +1,27 @@
++<x-card class="mb-4">
++    <h2 class="mb-3 text-lg font-medium">{{ $heading }}</h2>
++    @php($prefix = $kind . ':')
++    @if(is_string(old('history_form')) && str_starts_with(old('history_form'), $prefix))
++        @foreach($errors->all() as $message)
++            <p class="text-sm text-red-600">{{ $message }}</p>
++        @endforeach
++    @endif
++    @forelse($entries as $entry)
++        <div class="mb-4 border-b border-slate-200 pb-4">
++            @include('candidate.history-form', ['entry' => $entry])
++            <form method="POST" action="{{ route('candidate-history.destroy', [$kind, $entry->id]) }}" class="mt-2">
++                @csrf
++                @method('DELETE')
++                <x-button class="text-red-700">Remove entry</x-button>
++            </form>
++        </div>
++    @empty
++        <p class="mb-3 text-sm text-slate-600">No entries yet.</p>
++    @endforelse
++    @if($entries->count() < 20)
++        <h3 class="mb-2 font-medium">Add entry</h3>
++        @include('candidate.history-form', ['entry' => null])
++    @else
++        <p class="text-sm">You have reached the limit of 20 entries.</p>
++    @endif
++</x-card>
+diff --git a/resources/views/candidate/recruiter-show.blade.php b/resources/views/candidate/recruiter-show.blade.php
+new file mode 100644
+index 0000000..0fbbb9d
+--- /dev/null
++++ b/resources/views/candidate/recruiter-show.blade.php
+@@ -0,0 +1,34 @@
++<x-layout>
++    <h1 class="mb-4 text-xl font-semibold">{{ $profile->user->name }}</h1>
++    <x-card class="mb-4">
++        <p class="font-medium">{{ $profile->headline ?? 'No headline provided' }}</p>
++        <p>{{ $profile->location?->display_name ?? 'Location not specified' }}</p>
++        @if($profile->experience_months !== null)
++            <p>{{ $profile->experience_months }} months of experience</p>
++        @endif
++        <h2 class="mt-4 font-semibold">Skills</h2>
++        <p>{{ $profile->skills->pluck('name')->implode(', ') ?: 'Not specified' }}</p>
++    </x-card>
++    <x-card class="mb-4">
++        <h2 class="mb-2 font-semibold">Education</h2>
++        @forelse($profile->educations as $education)
++            <div class="mb-3">
++                <p>{{ $education->qualification }} — {{ $education->institution }}</p>
++                <p class="text-sm">{{ $education->started_on->format('M Y') }} – {{ $education->ended_on?->format('M Y') ?? 'Present' }}</p>
++            </div>
++        @empty
++            <p>Not specified.</p>
++        @endforelse
++    </x-card>
++    <x-card>
++        <h2 class="mb-2 font-semibold">Work experience</h2>
++        @forelse($profile->workExperiences as $experience)
++            <div class="mb-3">
++                <p>{{ $experience->title }} — {{ $experience->employer }}</p>
++                <p class="text-sm">{{ $experience->started_on->format('M Y') }} – {{ $experience->ended_on?->format('M Y') ?? 'Present' }}</p>
++            </div>
++        @empty
++            <p>Not specified.</p>
++        @endforelse
++    </x-card>
++</x-layout>
+diff --git a/resources/views/candidate/remove-saved-job.blade.php b/resources/views/candidate/remove-saved-job.blade.php
+new file mode 100644
+index 0000000..347074f
+--- /dev/null
++++ b/resources/views/candidate/remove-saved-job.blade.php
+@@ -0,0 +1,5 @@
++<form method="POST" action="{{ route('saved-jobs.destroy', $jobId) }}" class="mt-2">
++    @csrf
++    @method('DELETE')
++    <x-button>Remove</x-button>
++</form>
+diff --git a/resources/views/candidate/saved-jobs.blade.php b/resources/views/candidate/saved-jobs.blade.php
+new file mode 100644
+index 0000000..657ded9
+--- /dev/null
++++ b/resources/views/candidate/saved-jobs.blade.php
+@@ -0,0 +1,19 @@
++<x-layout>
++    <h1 class="mb-4 text-xl font-semibold">Saved jobs</h1>
++    @forelse($savedJobs as $saved)
++        @if($saved->job)
++            <x-job-card :job="$saved->job">
++                <a class="text-indigo-700 underline" href="{{ route('jobs.show', $saved->job) }}">View job</a>
++                @include('candidate.remove-saved-job', ['jobId' => $saved->job_id])
++            </x-job-card>
++        @else
++            <x-card class="mb-4">
++                <p>This job is no longer available.</p>
++                @include('candidate.remove-saved-job', ['jobId' => $saved->job_id])
++            </x-card>
++        @endif
++    @empty
++        <p>No saved jobs. <a class="underline" href="{{ route('jobs.index') }}">Browse jobs</a>.</p>
++    @endforelse
++    {{ $savedJobs->links() }}
++</x-layout>
+diff --git a/resources/views/components/user-dropdown.blade.php b/resources/views/components/user-dropdown.blade.php
+index 0092afc..3534211 100644
+--- a/resources/views/components/user-dropdown.blade.php
++++ b/resources/views/components/user-dropdown.blade.php
+@@ -78,6 +78,9 @@ class="absolute right-0 z-50 mt-2 w-64
+                 <x-dropdown-link :href="route('candidate-profile.edit')" :active="request()->routeIs('candidate-profile.*')">
+                     Candidate profile &amp; resumes
+                 </x-dropdown-link>
++                <x-dropdown-link :href="route('saved-jobs.index')" :active="request()->routeIs('saved-jobs.*')">
++                    Saved Jobs
++                </x-dropdown-link>
+             @endif
+ 
+             <x-dropdown-link
+diff --git a/resources/views/employer_job_post/applications.blade.php b/resources/views/employer_job_post/applications.blade.php
+index d53f209..f01d303 100644
+--- a/resources/views/employer_job_post/applications.blade.php
++++ b/resources/views/employer_job_post/applications.blade.php
+@@ -24,6 +24,9 @@
+     @forelse($applications as $application)
+         <x-card class="mb-4">
+             <div>{{ $application->user->name }}</div>
++            @if($application->user->candidateProfile)
++                <a class="text-sm text-indigo-700 underline" href="{{ route('recruiter-candidates.show', [$job->company_id, $application->user->candidateProfile]) }}">View candidate profile</a>
++            @endif
+             <p class="text-sm font-semibold">{{ $application->status->label() }}</p>
+ 
+             <div>
+diff --git a/resources/views/jobs/show.blade.php b/resources/views/jobs/show.blade.php
+index 2dfd245..27f8eff 100644
+--- a/resources/views/jobs/show.blade.php
++++ b/resources/views/jobs/show.blade.php
+@@ -17,7 +17,17 @@
+             <div class="pt-1 text-center text-sm font-medium text-slate-500 border-t border-t-slate-500 border-dotted">
+                 You already applied for this job. 
+             </div>
+-        @endcan 
++        @endcan
++
++        @auth
++            @if(auth()->user()->hasVerifiedEmail())
++                <form class="mt-3" method="POST" action="{{ $isSaved ? route('saved-jobs.destroy', $job->id) : route('saved-jobs.store', $job) }}">
++                    @csrf
++                    @if($isSaved) @method('DELETE') @endif
++                    <x-button>{{ $isSaved ? 'Remove saved job' : 'Save job' }}</x-button>
++                </form>
++            @endif
++        @endauth
+     </x-job-card>
+ 
+     <x-card>
+diff --git a/routes/web.php b/routes/web.php
+index 509f694..4ed9c89 100644
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -7,6 +7,9 @@
+ 
+ use App\Http\Controllers\AuthController;
+ use App\Http\Controllers\CandidateProfileController;
++use App\Http\Controllers\CandidateHistoryController;
++use App\Http\Controllers\RecruiterCandidateProfileController;
++use App\Http\Controllers\SavedJobController;
+ use App\Http\Controllers\ResumeController;
+ use App\Http\Controllers\CompanyProfileController;
+ use App\Http\Controllers\CompanyMembershipController;
+@@ -67,6 +70,21 @@
+         Route::get('candidate-profile', [CandidateProfileController::class, 'edit'])->name('candidate-profile.edit');
+         Route::patch('candidate-profile', [CandidateProfileController::class, 'update'])
+             ->middleware('throttle:20,1')->name('candidate-profile.update');
++        Route::post('candidate-history/{kind}', [CandidateHistoryController::class, 'store'])
++            ->whereIn('kind', ['education', 'work'])->middleware('throttle:30,1')->name('candidate-history.store');
++        Route::patch('candidate-history/{kind}/{entry}', [CandidateHistoryController::class, 'update'])
++            ->whereIn('kind', ['education', 'work'])->whereNumber('entry')->middleware('throttle:30,1')->name('candidate-history.update');
++        Route::delete('candidate-history/{kind}/{entry}', [CandidateHistoryController::class, 'destroy'])
++            ->whereIn('kind', ['education', 'work'])->whereNumber('entry')->middleware('throttle:30,1')->name('candidate-history.destroy');
++        Route::get('companies/{company}/candidates/{candidateProfile}', [RecruiterCandidateProfileController::class, 'show'])
++            ->middleware('throttle:60,1')->name('recruiter-candidates.show');
++
++        Route::get('saved-jobs', [SavedJobController::class, 'index'])->name('saved-jobs.index');
++        Route::post('saved-jobs/{job}', [SavedJobController::class, 'store'])
++            ->middleware('throttle:30,1')->name('saved-jobs.store');
++        Route::delete('saved-jobs/{jobId}', [SavedJobController::class, 'destroy'])
++            ->whereNumber('jobId')->middleware('throttle:30,1')->name('saved-jobs.destroy');
++
+         Route::post('resumes', [ResumeController::class, 'store'])
+             ->middleware('throttle:10,1')->name('resumes.store');
+         Route::get('resumes/{resume}', [ResumeController::class, 'show'])->name('resumes.show');
+diff --git a/tests/Feature/CandidateManagementTest.php b/tests/Feature/CandidateManagementTest.php
+new file mode 100644
+index 0000000..38d5308
+--- /dev/null
++++ b/tests/Feature/CandidateManagementTest.php
+@@ -0,0 +1,209 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Enums\CandidateVisibility;
++use App\Models\CandidateProfile;
++use App\Models\Company;
++use App\Models\Job;
++use App\Models\JobApplication;
++use App\Models\Skill;
++use App\Models\User;
++use App\Services\CompanyRecruitmentQueries;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Http\UploadedFile;
++use Illuminate\Support\Facades\Storage;
++use Tests\TestCase;
++
++class CandidateManagementTest extends TestCase
++{
++    use RefreshDatabase;
++
++    private function member(Company $company, string $role, string $status = 'active'): User
++    {
++        $user = User::factory()->create();
++        $company->users()->attach($user->id, compact('role', 'status'));
++
++        return $user;
++    }
++
++    private function education(): array
++    {
++        return ['institution' => 'Example University', 'qualification' => 'BSc', 'started_on' => '2018-01-01', 'ended_on' => '2021-01-01'];
++    }
++
++    public function test_history_crud_is_owner_scoped_and_validated(): void
++    {
++        $this->withoutVite();
++        $actor = User::factory()->create();
++        $foreign = CandidateProfile::factory()->create();
++        $foreignEntry = $foreign->educations()->create($this->education());
++
++        $this->actingAs($actor)->post(route('candidate-history.store', 'education'), $this->education() + [
++            'candidate_profile_id' => $foreign->id,
++        ])->assertRedirect(route('candidate-profile.edit'));
++        $profile = $actor->candidateProfile()->sole();
++        $entry = $profile->educations()->sole();
++        $this->assertSame(CandidateVisibility::Private, $profile->visibility);
++
++        $this->postJson(route('candidate-history.store', 'work'), [
++            'employer' => 'Acme', 'title' => 'Developer', 'started_on' => '2022-01-01', 'ended_on' => '2021-01-01',
++        ])->assertUnprocessable()->assertJsonValidationErrors('ended_on');
++        $this->post(route('candidate-history.store', 'work'), [
++            'employer' => 'Acme', 'title' => 'Developer', 'started_on' => '2022-01-01', 'ended_on' => null,
++        ])->assertRedirect();
++        $work = $profile->workExperiences()->sole();
++        $this->assertNull($work->ended_on);
++        $this->get(route('candidate-profile.edit'))->assertOk()->assertSee('Example University')->assertSee('Acme');
++
++        $this->patch(route('candidate-history.update', ['education', $entry->id]), array_replace($this->education(), [
++            'qualification' => 'MSc', 'candidate_profile_id' => $foreign->id,
++        ]))->assertRedirect();
++        $this->assertSame('MSc', $entry->fresh()->qualification);
++        $this->assertEquals($profile->id, $entry->fresh()->candidate_profile_id);
++        $this->patch(route('candidate-history.update', ['education', $foreignEntry->id]), $this->education())->assertNotFound();
++        $this->delete(route('candidate-history.destroy', ['education', $foreignEntry->id]))->assertNotFound();
++        $this->assertModelExists($foreignEntry);
++        $this->delete(route('candidate-history.destroy', ['education', $entry->id]))->assertRedirect();
++        $this->delete(route('candidate-history.destroy', ['work', $work->id]))->assertRedirect();
++        $this->assertModelMissing($entry);
++        $this->assertModelMissing($work);
++    }
++
++    public function test_history_limit_and_verification_are_enforced(): void
++    {
++        $profile = CandidateProfile::factory()->create();
++        for ($i = 0; $i < 20; $i++) {
++            $profile->educations()->create($this->education());
++        }
++
++        $this->actingAs($profile->user)->postJson(route('candidate-history.store', 'education'), $this->education())
++            ->assertUnprocessable()->assertJsonValidationErrors('history');
++        $this->assertSame(20, $profile->educations()->count());
++
++        $this->actingAs(User::factory()->unverified()->create())->post(route('candidate-history.store', 'education'), $this->education())
++            ->assertRedirect(route('verification.notice'));
++    }
++
++    public function test_profile_visibility_is_opt_in_and_membership_checked_live(): void
++    {
++        $this->withoutVite();
++        Storage::fake('private');
++        $candidate = User::factory()->create(['email' => 'private-candidate@example.test']);
++        $profile = $candidate->candidateProfile()->create(['headline' => 'Private specialist']);
++        $profile->educations()->create($this->education());
++        $this->actingAs($candidate)->post(route('resumes.store'), [
++            'resume' => UploadedFile::fake()->create('confidential-resume.pdf', 30, 'application/pdf'),
++        ])->assertRedirect();
++
++        $company = Company::factory()->create();
++        $recruiter = $this->member($company, 'recruiter');
++        $viewer = $this->member($company, 'viewer');
++        $suspended = $this->member($company, 'recruiter', 'suspended');
++        $foreign = $this->member(Company::factory()->create(), 'recruiter');
++        $job = Job::factory()->create(['company_id' => $company->id, 'employer_id' => null]);
++        JobApplication::factory()->for($job)->for($candidate, 'user')->create();
++        $skill = Skill::factory()->create();
++        $profile->skills()->attach($skill->id);
++        $url = route('recruiter-candidates.show', [$company, $profile]);
++        $queries = app(CompanyRecruitmentQueries::class);
++
++        $this->actingAs($recruiter)->get($url)->assertForbidden();
++        $this->get(route('employer-job-post.applications', $job))->assertOk()->assertDontSee('View candidate profile');
++        $this->assertSame(0, $queries->applications($recruiter, $company, $skill->slug)->total());
++
++        $this->actingAs($candidate)->patchJson(route('candidate-profile.update'), ['visibility' => 'public'])
++            ->assertUnprocessable()->assertJsonValidationErrors('visibility');
++        $this->patch(route('candidate-profile.update'), ['visibility' => 'recruiters'])->assertRedirect();
++        $this->assertTrue(CandidateProfile::discoverable()->whereKey($profile->id)->exists());
++        foreach ([$viewer, $suspended, $foreign, $candidate] as $denied) {
++            $this->actingAs($denied)->get($url)->assertForbidden();
++        }
++        $this->actingAs($recruiter)->get($url)->assertOk()
++            ->assertSee('Private specialist')->assertSee('Example University')
++            ->assertDontSee($candidate->email)->assertDontSee('confidential-resume.pdf');
++        $this->get(route('employer-job-post.applications', $job))->assertOk()->assertSee('View candidate profile');
++        $this->assertSame(1, $queries->applications($recruiter, $company, $skill->slug)->total());
++
++        $this->actingAs($candidate)->patch(route('candidate-profile.update'), ['visibility' => 'private'])->assertRedirect();
++        $this->actingAs($recruiter)->get($url)->assertForbidden();
++        $this->assertSame(0, $queries->applications($recruiter, $company, $skill->slug)->total());
++
++        $this->actingAs($candidate)->patch(route('candidate-profile.update'), ['visibility' => 'recruiters'])->assertRedirect();
++        $company->memberships()->where('user_id', $recruiter->id)->update(['status' => 'suspended']);
++        $this->actingAs($recruiter)->get($url)->assertForbidden();
++    }
++
++    public function test_saved_jobs_are_idempotent_private_and_removable_when_archived(): void
++    {
++        $this->withoutVite();
++        $actor = User::factory()->create();
++        $other = User::factory()->create();
++        $job = Job::factory()->create(['title' => 'Bookmarkable developer role']);
++        $draft = Job::factory()->draft()->create();
++        $expired = Job::factory()->create(['expires_at' => now()->subMinute()]);
++
++        $this->actingAs($actor)->get(route('jobs.show', $job))->assertOk()->assertSee('Save job');
++        $url = route('saved-jobs.store', $job);
++        $this->post($url, ['user_id' => $other->id, 'job_id' => $draft->id])->assertRedirect(route('saved-jobs.index'));
++        $this->post($url)->assertRedirect();
++        $this->assertDatabaseCount('saved_jobs', 1);
++        $this->assertDatabaseHas('saved_jobs', ['user_id' => $actor->id, 'job_id' => $job->id]);
++        $this->get(route('jobs.show', $job))->assertOk()->assertSee('Remove saved job');
++        $this->post(route('saved-jobs.store', $draft))->assertNotFound();
++        $this->post(route('saved-jobs.store', $expired))->assertNotFound();
++        $this->get(route('saved-jobs.index'))->assertOk()->assertSee($job->title);
++
++        $this->actingAs($other)->get(route('saved-jobs.index'))->assertOk()->assertDontSee($job->title);
++        $this->delete(route('saved-jobs.destroy', $job->id))->assertRedirect();
++        $this->assertDatabaseCount('saved_jobs', 1);
++
++        $job->delete();
++        $this->actingAs($actor)->get(route('saved-jobs.index'))->assertOk()
++            ->assertSee('This job is no longer available.')->assertDontSee($job->title);
++        $this->delete(route('saved-jobs.destroy', $job->id))->assertRedirect();
++        $this->delete(route('saved-jobs.destroy', $job->id))->assertRedirect();
++        $this->assertDatabaseCount('saved_jobs', 0);
++    }
++
++    public function test_saved_job_pagination_and_verified_access(): void
++    {
++        $this->withoutVite();
++        $actor = User::factory()->create();
++        $jobs = Job::factory()->count(16)->create();
++        $this->get(route('saved-jobs.index'))->assertRedirect(route('login'));
++        $this->actingAs(User::factory()->unverified()->create())
++            ->post(route('saved-jobs.store', $jobs->first()))->assertRedirect(route('verification.notice'));
++        $this->actingAs($actor);
++        foreach ($jobs as $job) {
++            $this->post(route('saved-jobs.store', $job))->assertRedirect();
++        }
++        $page = $this->get(route('saved-jobs.index'))->assertOk()->viewData('savedJobs');
++        $this->assertSame(15, $page->count());
++        $this->assertSame(16, $page->total());
++        $next = $this->get($page->nextPageUrl())->assertOk()->viewData('savedJobs');
++        $this->assertSame([$jobs->first()->id], $next->pluck('job_id')->all());
++    }
++
++    public function test_multiple_private_resumes_and_own_application_history_are_preserved(): void
++    {
++        $this->withoutVite();
++        Storage::fake('private');
++        $candidate = User::factory()->create();
++        $this->actingAs($candidate);
++        foreach (['first.pdf', 'second.pdf'] as $name) {
++            $this->post(route('resumes.store'), [
++                'resume' => UploadedFile::fake()->create($name, 30, 'application/pdf'),
++            ])->assertRedirect();
++        }
++        $resumes = $candidate->resumes()->get();
++        $this->assertCount(2, $resumes);
++        $this->assertNotSame($resumes[0]->path, $resumes[1]->path);
++        $this->get(route('candidate-profile.edit'))->assertOk()->assertSee('first.pdf')->assertSee('second.pdf');
++
++        $application = JobApplication::factory()->for($candidate, 'user')->create();
++        $this->get(route('my-job-applications.history', $application))->assertOk();
++        $this->actingAs(User::factory()->create())->get(route('my-job-applications.history', $application))->assertForbidden();
++        $this->get(route('resumes.show', $resumes[0]))->assertForbidden();
++    }
++}
+diff --git a/tests/Feature/EloquentRelationshipsTest.php b/tests/Feature/EloquentRelationshipsTest.php
+index a89d94f..ebba164 100644
+--- a/tests/Feature/EloquentRelationshipsTest.php
++++ b/tests/Feature/EloquentRelationshipsTest.php
+@@ -77,7 +77,7 @@ public function test_company_through_relationship_includes_archived_jobs_and_exc
+             $company->jobApplications()->pluck('job_applications.id')->all(),
+         );
+ 
+-        $profile = $candidate->candidateProfile()->create(['headline' => 'Laravel developer']);
++        $profile = $candidate->candidateProfile()->create(['headline' => 'Laravel developer', 'visibility' => 'recruiters']);
+         $skill = Skill::create(['name' => 'Laravel', 'slug' => 'laravel']);
+         $profile->skills()->attach($skill->id);
+ 

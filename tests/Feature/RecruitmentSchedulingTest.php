@@ -16,7 +16,8 @@ use App\Notifications\DailyRecruitmentDigest;
 use App\Notifications\RecruitmentReportReady;
 use App\Services\CompanyRecruitmentQueries;
 use App\Services\RecruitmentNotificationDelivery;
-use Illuminate\Foundation\Testing\DatabaseMigrations;
+// use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Tests\Concerns\FreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
@@ -28,7 +29,8 @@ use Tests\TestCase;
 
 class RecruitmentSchedulingTest extends TestCase
 {
-    use DatabaseMigrations;
+    // use DatabaseMigrations;
+    use FreshDatabase;
 
     protected function setUp(): void
     {

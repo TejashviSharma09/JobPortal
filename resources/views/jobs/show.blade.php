@@ -17,7 +17,17 @@
             <div class="pt-1 text-center text-sm font-medium text-slate-500 border-t border-t-slate-500 border-dotted">
                 You already applied for this job. 
             </div>
-        @endcan 
+        @endcan
+
+        @auth
+            @if(auth()->user()->hasVerifiedEmail())
+                <form class="mt-3" method="POST" action="{{ $isSaved ? route('saved-jobs.destroy', $job->id) : route('saved-jobs.store', $job) }}">
+                    @csrf
+                    @if($isSaved) @method('DELETE') @endif
+                    <x-button>{{ $isSaved ? 'Remove saved job' : 'Save job' }}</x-button>
+                </form>
+            @endif
+        @endauth
     </x-job-card>
 
     <x-card>

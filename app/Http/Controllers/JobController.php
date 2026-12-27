@@ -33,7 +33,9 @@ class JobController extends Controller
         $job->load(['company', 'categoryRecord', 'locationRecord']);
         $relatedJobs = $catalogue->related($job);
 
-        return view('jobs.show', compact('job', 'relatedJobs'));
+        $isSaved = auth()->user()?->savedJobs()->where('job_id', $job->id)->exists() ?? false;
+
+        return view('jobs.show', compact('job', 'relatedJobs', 'isSaved'));
     }
 
 }

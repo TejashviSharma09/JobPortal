@@ -108,7 +108,7 @@ class CompanyRecruitmentQueries
         return $job->jobApplications()
             ->select(['id', 'job_id', 'user_id', 'status', 'withdrawn_at', 'expected_salary', 'expected_salary_amount', 'expected_salary_currency', 'expected_salary_period', 'cv_path', 'created_at'])
             ->when($status, fn ($query) => $query->where('status', $status->value))
-            ->with('user:id,name')
+            ->with(['user:id,name', 'user.candidateProfile' => fn ($query) => $query->discoverable()->select(['id', 'user_id'])])
             ->orderByDesc('id')
             ->cursorPaginate(10)->appends($status ? ['status' => $status->value] : []);
     }
@@ -130,9 +130,8 @@ class CompanyRecruitmentQueries
             ])
             ->with(['user:id,name', 'job:id,title,company_id,deleted_at'])
             ->when($skillSlug !== null, function ($query) use ($skillSlug) {
-                $query->whereHas('user.candidateProfile.skills', function ($skills) use ($skillSlug) {
-                    $skills->where('skills.slug', $skillSlug);
-                });
+                $query->whereHas('user.candidateProfile', fn ($profile) => $profile->discoverable()
+                    ->whereHas('skills', fn ($skills) => $skills->where('skills.slug', $skillSlug)));
             })
             ->latest('job_applications.created_at')
             ->orderByDesc('job_applications.id')

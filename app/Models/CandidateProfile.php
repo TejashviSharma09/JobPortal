@@ -1,6 +1,8 @@
 <?php
 namespace App\Models;
 
+use App\Enums\CandidateVisibility;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -11,12 +13,15 @@ class CandidateProfile extends Model
 {
     use HasFactory; 
     
-    protected $fillable = ['headline', 'location_id', 'experience_months'];
+    protected $fillable = ['headline', 'location_id', 'experience_months', 'visibility'];
+
+    protected $attributes = ['visibility' => 'private'];
 
     protected function casts(): array
     {
         return [
             'experience_months' => 'integer',
+            'visibility' => CandidateVisibility::class,
         ];
     }
 
@@ -34,6 +39,23 @@ class CandidateProfile extends Model
     {
         return $this->belongsToMany(Skill::class, 'candidate_skills')
             ->withTimestamps();
+    }
+
+    // Use this scope for recruiter-facing queries, never for owner editing.
+    public function scopeDiscoverable(Builder $query): Builder
+    {
+        return $query->where('candidate_profiles.visibility', CandidateVisibility::Recruiters->value)
+            ->whereHas('user', fn (Builder $user) => $user->whereNotNull('email_verified_at'));
+    }
+
+    public function educations(): HasMany
+    {
+        return $this->hasMany(CandidateEducation::class)->orderByDesc('started_on')->orderByDesc('id');
+    }
+
+    public function workExperiences(): HasMany
+    {
+        return $this->hasMany(CandidateWorkExperience::class)->orderByDesc('started_on')->orderByDesc('id');
     }
 
     public function resumes(): HasMany

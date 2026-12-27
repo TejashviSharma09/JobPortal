@@ -7,6 +7,9 @@ use App\Http\Controllers\PasswordResetController;
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CandidateProfileController;
+use App\Http\Controllers\CandidateHistoryController;
+use App\Http\Controllers\RecruiterCandidateProfileController;
+use App\Http\Controllers\SavedJobController;
 use App\Http\Controllers\ResumeController;
 use App\Http\Controllers\CompanyProfileController;
 use App\Http\Controllers\CompanyMembershipController;
@@ -67,6 +70,21 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         Route::get('candidate-profile', [CandidateProfileController::class, 'edit'])->name('candidate-profile.edit');
         Route::patch('candidate-profile', [CandidateProfileController::class, 'update'])
             ->middleware('throttle:20,1')->name('candidate-profile.update');
+        Route::post('candidate-history/{kind}', [CandidateHistoryController::class, 'store'])
+            ->whereIn('kind', ['education', 'work'])->middleware('throttle:30,1')->name('candidate-history.store');
+        Route::patch('candidate-history/{kind}/{entry}', [CandidateHistoryController::class, 'update'])
+            ->whereIn('kind', ['education', 'work'])->whereNumber('entry')->middleware('throttle:30,1')->name('candidate-history.update');
+        Route::delete('candidate-history/{kind}/{entry}', [CandidateHistoryController::class, 'destroy'])
+            ->whereIn('kind', ['education', 'work'])->whereNumber('entry')->middleware('throttle:30,1')->name('candidate-history.destroy');
+        Route::get('companies/{company}/candidates/{candidateProfile}', [RecruiterCandidateProfileController::class, 'show'])
+            ->middleware('throttle:60,1')->name('recruiter-candidates.show');
+
+        Route::get('saved-jobs', [SavedJobController::class, 'index'])->name('saved-jobs.index');
+        Route::post('saved-jobs/{job}', [SavedJobController::class, 'store'])
+            ->middleware('throttle:30,1')->name('saved-jobs.store');
+        Route::delete('saved-jobs/{jobId}', [SavedJobController::class, 'destroy'])
+            ->whereNumber('jobId')->middleware('throttle:30,1')->name('saved-jobs.destroy');
+
         Route::post('resumes', [ResumeController::class, 'store'])
             ->middleware('throttle:10,1')->name('resumes.store');
         Route::get('resumes/{resume}', [ResumeController::class, 'show'])->name('resumes.show');

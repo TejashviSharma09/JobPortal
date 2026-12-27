@@ -16,7 +16,8 @@ use App\Models\User;
 use App\Notifications\ApplicationConfirmation;
 use App\Notifications\RecruiterApplicationReceived;
 use App\Services\CompanyRecruitmentQueries;
-use Illuminate\Foundation\Testing\DatabaseMigrations;
+// use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Tests\Concerns\FreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -30,7 +31,9 @@ use Tests\TestCase;
 class RecruitmentDatabaseQueueTest extends TestCase
 {
     // Real commits and a real database queue, not an outer test transaction.
-    use DatabaseMigrations;
+    // use DatabaseMigrations;
+    use FreshDatabase;
+
 
     protected function setUp(): void
     {
@@ -147,8 +150,13 @@ class RecruitmentDatabaseQueueTest extends TestCase
         Notification::assertSentTo($candidate, ApplicationConfirmation::class);
         Notification::assertSentTo($owner, RecruiterApplicationReceived::class);
 
-        $other = $this->submit($job, User::factory()->create());
-        $other->delete();
+        $missingId = (int) JobApplication::max('id') + 1;
+        SendApplicationConfirmation::dispatch(
+            $missingId,
+            $job->id,
+            $job->company_id,
+            $application->statusHistory()->sole()->id
+        )->onQueue('notifications');
         $this->work('notifications');
         $this->assertDatabaseCount('jobs', 0);
         $this->assertDatabaseCount('failed_jobs', 0);

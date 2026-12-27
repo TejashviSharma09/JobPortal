@@ -78,6 +78,9 @@
                 <x-dropdown-link :href="route('candidate-profile.edit')" :active="request()->routeIs('candidate-profile.*')">
                     Candidate profile &amp; resumes
                 </x-dropdown-link>
+                <x-dropdown-link :href="route('saved-jobs.index')" :active="request()->routeIs('saved-jobs.*')">
+                    Saved Jobs
+                </x-dropdown-link>
             @endif
 
             <x-dropdown-link

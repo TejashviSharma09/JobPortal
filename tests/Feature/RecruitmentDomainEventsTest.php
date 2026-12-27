@@ -21,7 +21,8 @@ use App\Models\User;
 use App\Notifications\ApplicationConfirmation;
 use App\Notifications\RecruiterApplicationReceived;
 use Illuminate\Auth\Access\AuthorizationException;
-use Illuminate\Foundation\Testing\DatabaseMigrations;
+// use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Tests\Concerns\FreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -33,7 +34,8 @@ use Tests\TestCase;
 class RecruitmentDomainEventsTest extends TestCase
 {
     // No test-wide transaction: observe the actual outer transaction commit.
-    use DatabaseMigrations;
+    // use DatabaseMigrations;
+    use FreshDatabase;
 
     private array $events = [];
 
@@ -189,7 +191,10 @@ class RecruitmentDomainEventsTest extends TestCase
         $owner = User::factory()->create();
         $outsider = User::factory()->create();
         $draft = $this->job($owner, true);
-        $published = $this->job($owner);
+        $published = Job::factory()
+            ->for($draft->employer()->firstOrFail())
+            ->create();
+            
         $application = JobApplication::factory()->for($published)->create();
         foreach ([
             fn () => app(JobLifecycle::class)->publish($outsider, $draft, null),

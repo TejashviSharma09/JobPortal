@@ -77,7 +77,7 @@ class EloquentRelationshipsTest extends TestCase
             $company->jobApplications()->pluck('job_applications.id')->all(),
         );
 
-        $profile = $candidate->candidateProfile()->create(['headline' => 'Laravel developer']);
+        $profile = $candidate->candidateProfile()->create(['headline' => 'Laravel developer', 'visibility' => 'recruiters']);
         $skill = Skill::create(['name' => 'Laravel', 'slug' => 'laravel']);
         $profile->skills()->attach($skill->id);
 

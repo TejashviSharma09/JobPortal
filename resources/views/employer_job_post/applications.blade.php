@@ -24,6 +24,9 @@
     @forelse($applications as $application)
         <x-card class="mb-4">
             <div>{{ $application->user->name }}</div>
+            @if($application->user->candidateProfile)
+                <a class="text-sm text-indigo-700 underline" href="{{ route('recruiter-candidates.show', [$job->company_id, $application->user->candidateProfile]) }}">View candidate profile</a>
+            @endif
             <p class="text-sm font-semibold">{{ $application->status->label() }}</p>
 
             <div>

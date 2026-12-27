@@ -34,5 +34,12 @@
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
+
+        <env name="DB_QUEUE_CONNECTION" value="null" force="true"/>
+        <env name="DB_CACHE_CONNECTION" value="null" force="true"/>
+        <env name="DB_CACHE_LOCK_CONNECTION" value="null" force="true"/>
+        <env name="QUEUE_FAILED_DRIVER" value="database-uuids" force="true"/>
+        <env name="RECRUITMENT_COORDINATION_STORE" value="database" force="true"/>
+    
     </php>
 </phpunit>
