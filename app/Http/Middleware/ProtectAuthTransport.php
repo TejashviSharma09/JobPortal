@@ -11,7 +11,7 @@ final class ProtectAuthTransport
     public function handle(Request $request, Closure $next): Response
     {
         if (!$request->is('sanctum/*', 'oauth/*', 'social/*', 'security/*',
-            'api/v1/me*', 'api/v1/session/*', 'api/v1/partner/*')) {
+            'api/v1/me*', 'api/v1/session/*', 'api/v1/partner/*', 'api/v1/webhooks/*')) {
             return $next($request);
         }
 

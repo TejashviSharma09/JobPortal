@@ -7,6 +7,7 @@ use App\Http\Controllers\PasswordResetController;
 
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\Auth\IntegrationController;
+use App\Http\Controllers\Auth\CalendarIntegrationController;
 use App\Http\Controllers\Auth\PersonalTokenController;
 use App\Http\Controllers\Auth\SocialController;
 use App\Http\Controllers\Auth\SocialSignupController;
@@ -100,6 +101,15 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         Route::middleware('verified')->group(function () {
             Route::get('integrations', [IntegrationController::class, 'index'])->name('integrations');
             Route::get('api-demo', [IntegrationController::class, 'demo'])->name('api-demo');
+            Route::prefix('calendar')->name('calendar.')->group(function () {
+                Route::get('/', [CalendarIntegrationController::class, 'index'])->name('index');
+                Route::middleware('throttle:account-security')->group(function () {
+                    Route::post('connect', [CalendarIntegrationController::class, 'connect'])->block(30, 10)->name('connect');
+                    Route::get('callback', [CalendarIntegrationController::class, 'callback'])->block(30, 10)->name('callback');
+                    Route::delete('connection', [CalendarIntegrationController::class, 'disconnect'])->block(30, 10)->name('disconnect');
+                    Route::post('interviews/{interview}', [CalendarIntegrationController::class, 'sync'])->whereNumber('interview')->name('sync');
+                });
+            });
             Route::middleware('throttle:account-security')->group(function () {
                 Route::post('tokens', [PersonalTokenController::class, 'store'])->name('tokens.store');
                 Route::delete('tokens/{token}', [PersonalTokenController::class, 'destroy'])->whereNumber('token')->name('tokens.destroy');

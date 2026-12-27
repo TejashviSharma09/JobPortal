@@ -9,6 +9,7 @@ use App\Http\Middleware\VerifyPartnerToken;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->name('api.v1.')->middleware('throttle:public-api')->group(function () {
+    Route::get('search/jobs', \App\Http\Controllers\Api\V1\JobSearchController::class)->name('search.jobs');
     Route::get('jobs', [JobController::class, 'index'])->name('jobs.index');
     Route::get('jobs/{job}', [JobController::class, 'show'])->whereNumber('job')->name('jobs.show');
 });
@@ -26,3 +27,7 @@ Route::prefix('v1/partner')->name('api.v1.partner.')->middleware([EnsurePartnerO
     Route::get('status', [PartnerController::class, 'status'])
         ->middleware(VerifyPartnerToken::class.':machine,partner:status')->name('status');
 });
+
+Route::post('v1/webhooks/partner', \App\Http\Controllers\Api\V1\PartnerWebhookController::class)
+    ->withoutMiddleware(\Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful::class)
+    ->middleware('throttle:60,1')->name('api.v1.webhooks.partner');

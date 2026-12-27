@@ -44,5 +44,6 @@ final class InterviewRecords
         if (!$history->saveOrFail()) {
             throw new RuntimeException('Unable to record interview history.');
         }
+        \App\Services\Integrations\InterviewCalendarSync::changed($interview);
     }
 }

@@ -24,7 +24,7 @@ final class SessionSecurity
             throw new LogicException('A confirmed factor is required.');
         }
         $request->session()->regenerate(true);
-        $request->session()->forget([self::VERSION, self::MFA_USER, self::SETUP, 'auth.password_confirmed_at', 'social.intent', 'social.signup', 'state', 'code_verifier']);
+        $request->session()->forget([self::VERSION, self::MFA_USER, self::SETUP, 'auth.password_confirmed_at', 'calendar.intent', 'social.intent', 'social.signup', 'state', 'code_verifier']);
         $request->session()->put(self::PENDING, [
             'user_id' => (int) $user->id,
             'version' => (int) $user->auth_version,
@@ -42,7 +42,7 @@ final class SessionSecurity
     public function mark(Request $request, User $user): void
     {
         $request->session()->put(self::VERSION, (int) $user->auth_version);
-        $request->session()->forget([self::PENDING, self::MFA_USER, self::SETUP, 'partner.consent', 'authToken', 'authRequest', 'social.intent', 'social.signup', 'state', 'code_verifier']);
+        $request->session()->forget([self::PENDING, self::MFA_USER, self::SETUP, 'partner.consent', 'authToken', 'authRequest', 'calendar.intent', 'social.intent', 'social.signup', 'state', 'code_verifier']);
         if ($user->twoFactorEnabled()) {
             $request->session()->put(self::MFA_USER, (int) $user->id);
         }

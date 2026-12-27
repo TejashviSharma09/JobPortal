@@ -28,6 +28,10 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->scoped(RecruitmentCache::class);
+        $this->app->singleton(\Meilisearch\Client::class, fn () => new \Meilisearch\Client(
+            config('scout.meilisearch.host'), config('scout.meilisearch.key'),
+            new \GuzzleHttp\Client(['connect_timeout' => 2, 'timeout' => 5, 'allow_redirects' => false])
+        ));
         Passport::ignoreRoutes();
         $this->app->bind(\Laravel\Passport\Bridge\AuthCodeRepository::class, LockedAuthCodeRepository::class);
         $this->app->bind(\Laravel\Passport\Bridge\RefreshTokenRepository::class, LockedRefreshTokenRepository::class);
@@ -38,6 +42,11 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+
+        // Explicit ID-only sync jobs re-read committed state; disable Scout's
+        // automatic model serialization/observer writes.
+        \App\Models\Job::disableSearchSyncing();
+        \App\Models\Job::observe(\App\Observers\PublicJobSearchObserver::class);
 
         Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);
         Passport::tokensCan([

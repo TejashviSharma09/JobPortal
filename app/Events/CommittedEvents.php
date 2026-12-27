@@ -11,6 +11,7 @@ final class CommittedEvents
 {
     public static function dispatch(object $event): void
     {
+        app(\App\Services\Integrations\PartnerWebhook::class)->record($event);
         DB::afterCommit(static function () use ($event): void {
             try {
                 Event::dispatch($event);

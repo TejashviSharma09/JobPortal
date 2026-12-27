@@ -18,13 +18,15 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Laravel\Scout\Searchable;
+use Laravel\Scout\Attributes\SearchUsingFullText;
 // use Illuminate\Database\Query\Builder as QueryBuilder;
 
 class Job extends Model
 {
     /** @use HasFactory<\Database\Factories\JobFactory> */
     
-    use HasFactory, SoftDeletes;
+    use HasFactory, SoftDeletes, Searchable;
 
     protected $table = 'job_listings';
 
@@ -58,6 +60,38 @@ class Job extends Model
             'employment_type' => EmploymentType::class,
             'work_arrangement' => WorkArrangement::class,
         ];
+    }
+
+    public function searchableAs(): string
+    {
+        return config('scout.prefix').'jobs_public';
+    }
+
+    #[SearchUsingFullText(['title', 'description'])]
+    public function toSearchableArray(): array
+    {
+        // Prevent manual import of private content. A blank model is used by
+        // Scout's database engine to discover columns.
+        if ($this->exists && !$this->shouldBeSearchable()) {
+            return [];
+        }
+
+        return ['id' => $this->id, 'title' => $this->title, 'description' => $this->description];
+    }
+
+    public function shouldBeSearchable(): bool
+    {
+        return $this->exists && static::query()->publiclyVisible()->whereKey($this->id)->exists();
+    }
+
+    public function newScoutQuery(\Laravel\Scout\Builder $builder): Builder
+    {
+        return static::query()->publiclyVisible();
+    }
+
+    protected function makeAllSearchableUsing(Builder $query): Builder
+    {
+        return $query->publiclyVisible();
     }
 
     public function skills(): BelongsToMany

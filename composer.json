@@ -13,8 +13,10 @@
         "laravel/passport": "^13.0",
         "laravel/reverb": "^1.0",
         "laravel/sanctum": "^4.0",
+        "laravel/scout": "^10.0",
         "laravel/socialite": "^5.0",
         "laravel/tinker": "^2.10.1",
+        "meilisearch/meilisearch-php": "^1.0",
         "pragmarx/google2fa": "^9.1"
     },
     "require-dev": {

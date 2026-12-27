@@ -67,6 +67,7 @@
                 <p>{{ __('No active partner grants.') }}</p>
             @endforelse
         </section>
+        <a href="{{ route('security.calendar.index') }}" class="block text-indigo-600 hover:underline">{{ __('Google Calendar integration') }}</a>
         <a href="{{ route('security.api-demo') }}" class="text-indigo-600 hover:underline">{{ __('Test first-party API') }}</a>
     </x-card>
 </x-layout>

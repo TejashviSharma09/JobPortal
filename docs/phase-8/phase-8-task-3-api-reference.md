@@ -225,3 +225,9 @@ php artisan test
 ```
 
 The existing feature tests remain the regression suite. Formal contract testing, machine-readable OpenAPI, Swagger and Postman are deferred.
+
+## Task 6–8 additions
+
+See [search, webhooks and recruitment integrations](phase-8-tasks-6-8-search-webhooks-calendar.md)
+for the bounded v1 job search endpoint, signed partner webhook protocol,
+Google Calendar OAuth and deployment/recovery commands.
