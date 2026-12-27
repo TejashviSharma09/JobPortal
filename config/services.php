@@ -58,6 +58,10 @@ return [
         'redirect' => env('X_REDIRECT_URI', rtrim(env('APP_URL', 'http://localhost'), '/').'/social/x/callback'),
         'guzzle' => ['connect_timeout' => 3, 'timeout' => 10, 'allow_redirects' => false],
     ],
+    // Optional least-privilege service token, separate from Socialite credentials.
+    'github_portfolio' => [
+        'token' => env('GITHUB_PORTFOLIO_TOKEN'),
+    ],
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),

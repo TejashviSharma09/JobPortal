@@ -1,0 +1,944 @@
+diff --git a/.env.example b/.env.example
+index 792505a..588c60d 100644
+--- a/.env.example
++++ b/.env.example
+@@ -146,3 +146,6 @@ LINKEDIN_CLIENT_SECRET=
+ X_CLIENT_ID=
+ X_CLIENT_SECRET=
+ # X_REDIRECT_URI=https://jobportal.example/social/x/callback
++
++# Optional read-only GitHub API token for manual public portfolio lookup.
++GITHUB_PORTFOLIO_TOKEN=
+diff --git a/README.md b/README.md
+index 0165a77..1890589 100644
+--- a/README.md
++++ b/README.md
+@@ -7,6 +7,11 @@
+ <a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
+ </p>
+ 
++## JobPortal implementation references
++
++- [Version 1 API endpoints, auth and errors](docs/phase-8/phase-8-task-3-api-reference.md)
++- [HTTP integration and private local document storage](docs/phase-8/phase-8-tasks-4-5-http-private-storage.md)
++
+ ## About Laravel
+ 
+ Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+diff --git a/app/Console/Commands/LookupGitHubProfile.php b/app/Console/Commands/LookupGitHubProfile.php
+new file mode 100644
+index 0000000..02641ca
+--- /dev/null
++++ b/app/Console/Commands/LookupGitHubProfile.php
+@@ -0,0 +1,30 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Exceptions\ExternalServiceException;
++use App\Services\Integrations\GitHubProfileClient;
++use Illuminate\Console\Command;
++use InvalidArgumentException;
++
++final class LookupGitHubProfile extends Command
++{
++    protected $signature = 'integrations:github-profile {username : Public GitHub username}';
++
++    protected $description = 'Look up a public portfolio profile without storing candidate data';
++
++    public function handle(GitHubProfileClient $client): int
++    {
++        try {
++            $profile = $client->lookup((string) $this->argument('username'));
++        } catch (InvalidArgumentException|ExternalServiceException $exception) {
++            $this->error($exception->getMessage());
++
++            return self::FAILURE;
++        }
++
++        $this->line($profile['username'].' — '.$profile['profile_url']);
++
++        return self::SUCCESS;
++    }
++}
+diff --git a/app/Exceptions/ExternalServiceException.php b/app/Exceptions/ExternalServiceException.php
+new file mode 100644
+index 0000000..e047d27
+--- /dev/null
++++ b/app/Exceptions/ExternalServiceException.php
+@@ -0,0 +1,14 @@
++<?php
++
++namespace App\Exceptions;
++
++use RuntimeException;
++
++final class ExternalServiceException extends RuntimeException
++{
++    public function __construct(public readonly string $reason)
++    {
++        // Never attach the upstream request, response, token or exception.
++        parent::__construct('GitHub profile lookup failed: '.$reason);
++    }
++}
+diff --git a/app/Http/Controllers/CvDownloadController.php b/app/Http/Controllers/CvDownloadController.php
+index 91db4de..c2dd3cf 100644
+--- a/app/Http/Controllers/CvDownloadController.php
++++ b/app/Http/Controllers/CvDownloadController.php
+@@ -3,7 +3,8 @@
+ namespace App\Http\Controllers;
+ 
+ use App\Models\JobApplication;
+-use Illuminate\Support\Facades\Storage;
++use App\Services\CvStorageService;
++use App\Services\PrivatePdfDownload;
+ 
+ 
+ class CvDownloadController extends Controller
+@@ -11,26 +12,12 @@ class CvDownloadController extends Controller
+     /**
+      * Handle the incoming request.
+      */
+-    public function __invoke(JobApplication $jobApplication)
++    public function __invoke(JobApplication $jobApplication, CvStorageService $storage, PrivatePdfDownload $download)
+     {
+         $this->authorize("downloadCv", $jobApplication); 
+ 
+-        $disk = Storage::disk("private"); 
+-        $path = $jobApplication->cv_path; 
++        abort_unless($storage->validApplicationPath($jobApplication), 404);
+ 
+-        abort_unless(
+-            $path && $disk->exists($path), 
+-            404
+-        ); 
+-
+-        return $disk->download(
+-            $path,
+-            "CV-{$jobApplication->id}.pdf",
+-            [
+-                'Content-Type' => 'application/pdf',
+-                'X-Content-Type-Options' => 'nosniff',
+-                'Cache-Control' => 'private, no-store',
+-            ]
+-        );
++        return $download->response($jobApplication->cv_path, "CV-{$jobApplication->id}.pdf");
+     }
+ }
+diff --git a/app/Http/Controllers/ResumeController.php b/app/Http/Controllers/ResumeController.php
+index 8ee92a0..a65e470 100644
+--- a/app/Http/Controllers/ResumeController.php
++++ b/app/Http/Controllers/ResumeController.php
+@@ -6,9 +6,9 @@
+ use App\Models\Resume;
+ use App\Models\User;
+ use App\Services\ResumeStorageService;
++use App\Services\PrivatePdfDownload;
+ use Illuminate\Http\Request;
+ use Illuminate\Support\Facades\DB;
+-use Illuminate\Support\Facades\Storage;
+ use Illuminate\Support\Str;
+ use Illuminate\Validation\ValidationException;
+ use RuntimeException;
+@@ -58,15 +58,11 @@ public function store(StoreResumeRequest $request, ResumeStorageService $storage
+         return redirect()->route('candidate-profile.edit')->with('success', __('Resume saved privately.'));
+     }
+ 
+-    public function show(Request $request, Resume $resume, ResumeStorageService $storage)
++    public function show(Request $request, Resume $resume, ResumeStorageService $storage, PrivatePdfDownload $download)
+     {
+         $this->authorize('view', $resume);
+-        abort_unless($storage->available($resume, $request->user()), 404);
++        abort_unless($storage->validOwnerPath($resume, $request->user()), 404);
+ 
+-        return Storage::disk('private')->download($resume->path, "Resume-{$resume->id}.pdf", [
+-            'Content-Type' => 'application/pdf',
+-            'X-Content-Type-Options' => 'nosniff',
+-            'Cache-Control' => 'private, no-store',
+-        ]);
++        return $download->response($resume->path, "Resume-{$resume->id}.pdf");
+     }
+ }
+\ No newline at end of file
+diff --git a/app/Services/CvStorageService.php b/app/Services/CvStorageService.php
+index 01d672a..21d9fe3 100644
+--- a/app/Services/CvStorageService.php
++++ b/app/Services/CvStorageService.php
+@@ -2,6 +2,7 @@
+ 
+ namespace App\Services;
+ 
++use App\Models\JobApplication;
+ use Illuminate\Http\UploadedFile;
+ use Illuminate\Support\Facades\DB;
+ use Illuminate\Support\Facades\Storage;
+@@ -25,7 +26,7 @@ public function upload(UploadedFile $file, int $jobId): string
+         $path = $this->reserve($jobId);
+         
+         try {
+-            if (Storage::disk('private')->putFileAs(dirname($path), $file, basename($path)) !== $path) {
++            if (Storage::disk('private')->putFileAs(dirname($path), $file, basename($path), 'private') !== $path) {
+                 throw new RuntimeException('Unable to store CV.');
+             }
+             return $path;
+@@ -42,7 +43,7 @@ public function snapshot(string $source, int $jobId): string
+         $path = $this->reserve($jobId);
+ 
+         try {
+-            if (!Storage::disk('private')->copy($source, $path)) {
++            if (!Storage::disk('private')->copy($source, $path) || !Storage::disk('private')->setVisibility($path, 'private')) {
+                 throw new RuntimeException('Unable to copy saved resume.');
+             }
+ 
+@@ -53,6 +54,22 @@ public function snapshot(string $source, int $jobId): string
+         }
+     }
+ 
++    public function validApplicationPath(JobApplication $application): bool
++    {
++        $path = $application->cv_path;
++        if (!is_string($path)) {
++            return false;
++        }
++        // Legacy uploads used store("cvs", "private") with a generated basename.
++        // Keep them readable, but never allow other private namespaces or traversal.
++        if (preg_match('~^cvs/[A-Za-z0-9_-]{1,128}\.pdf$~D', $path)) {
++            return true;
++        }
++
++        return (bool) preg_match('~^cvs/jobs/([1-9][0-9]*)/([0-9a-f-]{36})\.pdf$~D', $path, $matches)
++            && $matches[1] === (string) $application->job_id && Str::isUuid($matches[2]);
++    }
++
+     // Called only inside the transaction that inserts the application/history.
+     // Commit transfers ownership to the application and removes the intent.
+     public function claim(string $path): void
+diff --git a/app/Services/Integrations/GitHubProfileClient.php b/app/Services/Integrations/GitHubProfileClient.php
+new file mode 100644
+index 0000000..396d2ba
+--- /dev/null
++++ b/app/Services/Integrations/GitHubProfileClient.php
+@@ -0,0 +1,79 @@
++<?php
++
++namespace App\Services\Integrations;
++
++use App\Exceptions\ExternalServiceException;
++use Illuminate\Http\Client\ConnectionException;
++use Illuminate\Http\Client\PendingRequest;
++use Illuminate\Http\Client\RequestException;
++use Illuminate\Support\Facades\Http;
++use InvalidArgumentException;
++use Throwable;
++
++final class GitHubProfileClient
++{
++    /**
++     * Lookup only public portfolio identity, not a decision about a candidate.
++     * Do not accept arbitrary URLs, request headers or credentials from callers.
++     *
++     * @return array{username: string, profile_url: string}
++     */
++    public function lookup(string $username): array
++    {
++        if (!$this->validUsername($username)) {
++            throw new InvalidArgumentException('Provide a valid GitHub username, not a URL.');
++        }
++
++        $request = Http::baseUrl('https://api.github.com')
++            ->accept('application/vnd.github+json')
++            ->withHeaders(['User-Agent' => 'JobPortal-Portfolio-Lookup', 'X-GitHub-Api-Version' => '2026-03-10'])
++            ->connectTimeout(2)->timeout(5)->withoutRedirecting();
++
++        $token = config('services.github_portfolio.token');
++        if (is_string($token) && $token !== '') {
++            $request->withToken($token);
++        }
++
++        // GET is safe to retry once on narrowly classified transient failures.
++        // Do not retry 401/403/404/429 or blanket-retry non-idempotent writes.
++        try {
++            $response = $request->retry(2, 200, static function (?Throwable $exception, PendingRequest $request): bool {
++                return $exception instanceof ConnectionException
++                    || ($exception instanceof RequestException
++                        && in_array($exception->response->status(), [502, 503, 504], true));
++            }, throw: false)->get('/users/'.rawurlencode($username));
++        } catch (ConnectionException) {
++            throw new ExternalServiceException('unavailable');
++        } catch (RequestException) {
++            throw new ExternalServiceException('request_failed');
++        }
++
++        if (!$response->ok()) {
++            throw new ExternalServiceException(match ($response->status()) {
++                404 => 'not_found',
++                401 => 'credentials_rejected',
++                403 => $response->header('X-RateLimit-Remaining') === '0' || $response->header('Retry-After')
++                    ? 'rate_limited' : 'access_denied',
++                429 => 'rate_limited',
++                502, 503, 504 => 'unavailable',
++                default => 'request_failed',
++            });
++        }
++
++        $body = $response->json();
++        $login = is_array($body) ? ($body['login'] ?? null) : null;
++        if (!is_string($login) || !$this->validUsername($login) || strcasecmp($login, $username) !== 0) {
++            throw new ExternalServiceException('invalid_response');
++        }
++
++        // Construct the URL ourselves; never return an upstream arbitrary URL
++        // or fields like email, biography, followers or account metadata.
++        return ['username' => $login, 'profile_url' => 'https://github.com/'.$login];
++    }
++
++    private function validUsername(string $username): bool
++    {
++        return (bool) preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/D', $username)
++            && !str_contains($username, '--');
++    }
++}
+diff --git a/app/Services/PrivatePdfDownload.php b/app/Services/PrivatePdfDownload.php
+new file mode 100644
+index 0000000..2059ac2
+--- /dev/null
++++ b/app/Services/PrivatePdfDownload.php
+@@ -0,0 +1,37 @@
++<?php
++
++namespace App\Services;
++
++use Illuminate\Support\Facades\Storage;
++use League\Flysystem\FilesystemException;
++use Symfony\Component\HttpFoundation\StreamedResponse;
++
++final class PrivatePdfDownload
++{
++    // Call only after resource authorization and namespace/path validation.
++    public function response(string $path, string $filename): StreamedResponse
++    {
++        try {
++            $disk = Storage::disk('private');
++            abort_unless($disk->exists($path), 404);
++            // Open before sending headers so an unreadable file fails cleanly.
++            $stream = $disk->readStream($path);
++        } catch (FilesystemException) {
++            abort(503, 'Document temporarily unavailable.');
++        }
++
++        abort_unless(is_resource($stream), 503, 'Document temporarily unavailable.');
++
++        return response()->streamDownload(static function () use ($stream) {
++            try {
++                fpassthru($stream);
++            } finally {
++                fclose($stream);
++            }
++        }, $filename, [
++            'Content-Type' => 'application/pdf',
++            'X-Content-Type-Options' => 'nosniff',
++            'Cache-Control' => 'private, no-store',
++        ]);
++    }
++}
+diff --git a/app/Services/ResumeStorageService.php b/app/Services/ResumeStorageService.php
+index d857c3d..69a0d33 100644
+--- a/app/Services/ResumeStorageService.php
++++ b/app/Services/ResumeStorageService.php
+@@ -19,7 +19,7 @@ public function upload(UploadedFile $file, int $userId): string
+         $path = "{$directory}/{$name}";
+ 
+         try {
+-            if (Storage::disk('private')->putFileAs($directory, $file, $name) !== $path) {
++            if (Storage::disk('private')->putFileAs($directory, $file, $name, 'private') !== $path) {
+                 throw new RuntimeException('Unable to store resume.');
+             }
+ 
+@@ -31,6 +31,11 @@ public function upload(UploadedFile $file, int $userId): string
+     }
+ 
+     public function available(Resume $resume, User $owner): bool
++    {
++        return $this->validOwnerPath($resume, $owner) && Storage::disk('private')->exists($resume->path);
++    }
++
++    public function validOwnerPath(Resume $resume, User $owner): bool
+     {
+         $prefix = "resumes/users/{$owner->id}/";
+ 
+@@ -38,8 +43,7 @@ public function available(Resume $resume, User $owner): bool
+             && $resume->mime_type === 'application/pdf'
+             && str_starts_with($resume->path, $prefix)
+             && Str::isUuid(pathinfo(substr($resume->path, strlen($prefix)), PATHINFO_FILENAME))
+-            && $resume->path === $prefix.pathinfo($resume->path, PATHINFO_FILENAME).'.pdf'
+-            && Storage::disk('private')->exists($resume->path);
++            && $resume->path === $prefix.pathinfo($resume->path, PATHINFO_FILENAME).'.pdf';
+     }
+ 
+     public function cleanup(string $path): void
+diff --git a/config/filesystems.php b/config/filesystems.php
+index b280525..c651fa0 100644
+--- a/config/filesystems.php
++++ b/config/filesystems.php
+@@ -33,7 +33,7 @@
+         'local' => [
+             'driver' => 'local',
+             'root' => storage_path('app/private'),
+-            'serve' => true,
++            'serve' => false, // Application downloads must pass an authorization policy.
+             'throw' => false,
+             'report' => false,
+         ],
+@@ -48,11 +48,13 @@
+             'report' => false,
+         ],
+ 
+-        // a disk entry to add the CV pdfs visible only to the employer 
++        // Private documents and reports: never serve this root directly.
+         "private" => [
+             "driver" => "local",
+             "root" => storage_path("app/private"),
+             "visibility" => "private",
++            "directory_visibility" => "private",
++            "serve" => false,
+             'throw' => true,
+         ], 
+ 
+diff --git a/config/services.php b/config/services.php
+index ea15baf..323fd76 100644
+--- a/config/services.php
++++ b/config/services.php
+@@ -58,6 +58,10 @@
+         'redirect' => env('X_REDIRECT_URI', rtrim(env('APP_URL', 'http://localhost'), '/').'/social/x/callback'),
+         'guzzle' => ['connect_timeout' => 3, 'timeout' => 10, 'allow_redirects' => false],
+     ],
++    // Optional least-privilege service token, separate from Socialite credentials.
++    'github_portfolio' => [
++        'token' => env('GITHUB_PORTFOLIO_TOKEN'),
++    ],
+     'slack' => [
+         'notifications' => [
+             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),
+diff --git a/docs/phase-8/phase-8-task-3-api-reference.md b/docs/phase-8/phase-8-task-3-api-reference.md
+new file mode 100644
+index 0000000..e7e53b4
+--- /dev/null
++++ b/docs/phase-8/phase-8-task-3-api-reference.md
+@@ -0,0 +1,227 @@
++# JobPortal v1 — API reference (Task 3, selective scope)
++
++This is the current manual reference. It supersedes the Task 1 endpoint inventory; the earlier Task 1 and 2A–2C documents contain implementation details. No OpenAPI, Swagger UI, Postman collection or contract testing is introduced in this task.
++
++## Conventions
++
++- Base URL: your canonical HTTPS APP_URL, e.g. http://localhost:8000 for local development.
++- Business endpoints are versioned under /api/v1. Send Accept: application/json and Content-Type: application/json for JSON requests. HEAD is supported for GET routes.
++- Public endpoints require no auth. Private ones never accept a user/company identifier as proof of authority.
++- Business API successes return a JSON object containing data; paginated results include meta and, for the public list only, navigation links. Error responses are JSON, including when Accept is absent. OAuth protocol routes and Blade forms have different response contracts.
++- IDs are positive integers, dates are ISO-8601 UTC, structured salary decimals are strings, and absent values may be null. Render job descriptions as text or sanitize before using HTML.
++- Private responses and errors are non-cacheable. Respect Retry-After on rate limits. v1 field shapes and enum values are stable; make breaking changes in a future version.
++
++## Endpoint inventory
++
++| Method | Path | Authentication / ability or scope | Success |
++|---|---|---|---|
++| GET | /api/v1/jobs | Public | 200, public job page |
++| GET | /api/v1/jobs/{job} | Public | 200, public job detail |
++| GET | /api/v1/me | Sanctum session or profile:read personal token | 200, current profile |
++| GET | /api/v1/me/saved-jobs | Sanctum session or saved-jobs:read personal token | 200, current user's public saved jobs |
++| POST | /api/v1/me/saved-jobs | Sanctum stateful session only, CSRF, Idempotency-Key | 200, bookmark |
++| POST | /api/v1/session/check | Sanctum stateful session only, CSRF | 200, session check |
++| GET | /api/v1/partner/companies/{company}/jobs | Passport user JWT, partner:jobs:read, active recruiting membership | 200, authorized company jobs |
++| GET | /api/v1/partner/status | Passport machine JWT, partner:status | 200, integration status |
++
++Passport routes are disabled by default until configured. No user-delegated or machine token is interchangeable with a Sanctum personal token.
++
++## Authentication
++
++### First-party session (Sanctum)
++
++Use the application's existing web login, email verification and MFA workflow; it is not a JSON login API. GET /sanctum/csrf-cookie initializes the XSRF cookie and returns 204. Submit the existing POST /auth form with email, password and optional remember, plus CSRF; follow the 302 redirect. If prompted, complete POST /two-factor-challenge with code and CSRF. Password-only success for an MFA user does not establish an authenticated session. DELETE /logout logs out via the web session.
++
++For requests from a same-origin SPA, keep cookies and send Accept: application/json. For mutations, send X-XSRF-TOKEN (URL-decoded XSRF-TOKEN cookie) or a valid X-CSRF-TOKEN header. Cross-origin first-party apps must be on the same site with configured SANCTUM_STATEFUL_DOMAINS, SPA_ALLOWED_ORIGINS and appropriate session cookie domain/security flags. Do not use wildcard credentialed origins.
++
++```js
++await fetch('/sanctum/csrf-cookie', {credentials: 'same-origin'});
++const xsrf = decodeURIComponent(document.cookie.split('; ')
++  .find(x => x.startsWith('XSRF-TOKEN=')).slice('XSRF-TOKEN='.length));
++const headers = {Accept: 'application/json', 'X-XSRF-TOKEN': xsrf};
++await fetch('/api/v1/me', {credentials: 'same-origin', headers});
++await fetch('/api/v1/session/check', {method: 'POST', credentials: 'same-origin', headers});
++```
++
++### Sanctum personal access tokens
++
++From Security → Account integrations, confirm your password and create a named token with profile:read and/or saved-jobs:read and validity 1–30 days. The raw token is shown once. Send Authorization: Bearer PERSONAL_TOKEN. These tokens are read-only; the session check and bookmark write reject bearer-only clients. Delete a grant using the account integrations page.
++
++```sh
++curl -i "$APP_URL/api/v1/me" \
++  -H "Accept: application/json" -H "Authorization: Bearer $PERSONAL_TOKEN"
++```
++
++### OAuth2 Passport partner integration
++
++See Task 2B for key and client provisioning. Set PARTNER_OAUTH_ENABLED=true only after setup. OAuth protocol routes:
++
++| Method | Path | Input / response |
++|---|---|---|
++| GET | /oauth/authorize | Browser, verified session, recent password; client_id, response_type=code, registered redirect_uri, state, scope=partner:jobs:read, code_challenge, code_challenge_method=S256; renders consent |
++| POST | /oauth/authorize | Existing consent session + auth_token + CSRF; redirects to registered callback with code and state |
++| DELETE | /oauth/authorize | Existing consent session + auth_token + CSRF; consent denial redirects to callback |
++| POST | /oauth/token | Form-urlencoded grant parameters; 200 JSON access token or OAuth error |
++
++The third-party client generates unpredictable state and verifier, validates callback state, and exchanges a short-lived single-use code. For authorization_code submit client_id, code, redirect_uri and code_verifier, plus client authentication for confidential clients. For refresh_token submit client_id, refresh_token and client authentication if applicable; securely replace old tokens. User access tokens live 15 minutes; refresh tokens seven days. For client_credentials submit client_id, client_secret and scope=partner:status; machine JWTs live 10 minutes and have no refresh token.
++
++```sh
++curl -X POST "$APP_URL/oauth/token" \
++  --data-urlencode 'grant_type=client_credentials' \
++  --data-urlencode "client_id=$CLIENT_ID" \
++  --data-urlencode "client_secret=$CLIENT_SECRET" \
++  --data-urlencode 'scope=partner:status'
++```
++
++Illustrative successful machine token response (real token omitted):
++
++```json
++{"token_type":"Bearer","expires_in":600,"access_token":"REDACTED"}
++```
++
++User grants also return refresh_token. Send the returned access token as Authorization: Bearer ACCESS_TOKEN to the appropriate /api/v1/partner endpoint. Revocation, scopes, token expiry, active client and live user/tenant access are checked. Invalid grants/clients/scopes return OAuth protocol errors (e.g. {"error":"invalid_scope"}), not the business error envelope. Consent is an interactive web flow, and validation may use browser redirects.
++
++### Socialite
++
++Google, GitHub, Facebook, LinkedIn and X use browser OAuth redirects with state. POST /social/{provider}/login or /signup starts the flow with CSRF; GET /social/{provider}/callback validates the state and provider. Signup requires same-browser email proof and local password before creating the account. Linked sign-in still enforces MFA. These are not bearer-token issuance endpoints; see Task 2C for link/unlink and configuration.
++
++## Public job list and detail
++
++Request example:
++
++```sh
++curl -i "$APP_URL/api/v1/jobs?search=Laravel&work_arrangement=remote&per_page=5&sort=newest"
++curl -i "$APP_URL/api/v1/jobs/123"
++```
++
++All filters are optional query parameters:
++
++| Field | Validation / behavior |
++|---|---|
++| search | text, max 200 |
++| category | IT, Finance, Sales, Marketing |
++| experience | entry, intermediate, senior |
++| location_id / location | existing positive ID / text max 100 |
++| work_arrangement | onsite, hybrid, remote |
++| employment_type | full_time, part_time, contract, internship |
++| skill_name | text max 100 |
++| skills[] | up to 10 distinct existing positive IDs, AND semantics |
++| min_salary / max_salary | integer 0–4294967295; cannot mix with structured filters; max >= min |
++| salary_from / salary_to | decimals with 0–2 decimal places, 0–999999999999.99; to >= from; range overlap |
++| currency / salary_period | 3-letter currency and hourly/monthly/annually; required for structured range, no FX conversion |
++| page | integer 1–2147483647, default 1 |
++| per_page | integer 1–50, default 15 |
++| sort | newest (default), oldest, title |
++
++Unknown query fields are ignored. Pagination is deterministic offset-based, not a stable snapshot of a changing catalogue. Missing, draft, expired, closed, moderated or archived jobs are not publicly visible.
++
++Sample detail response:
++
++```json
++{
++  "data": {
++    "id": 123,
++    "title": "Laravel Developer",
++    "company": {"id": 8, "name": "Example Company"},
++    "category": {"id": 1, "name": "IT"},
++    "location": {"id": 6, "city": "Jaipur", "region": "Rajasthan", "country_code": "IN", "legacy_label": null},
++    "experience": "intermediate",
++    "employment_type": "full_time",
++    "work_arrangement": "remote",
++    "salary": {"min": "50000.00", "max": "80000.00", "currency": "INR", "period": "monthly", "legacy_amount": null},
++    "published_at": "2026-12-27T09:00:00.000000Z",
++    "expires_at": null,
++    "links": {"self": "https://jobportal.example/api/v1/jobs/123"},
++    "description": "Develop recruitment workflows.",
++    "skills": [{"id": 1, "name": "Laravel"}]
++  }
++}
++```
++
++The list uses the same fields except description/skills, with data as an array, links.first/last/prev/next, and meta.current_page/from/last_page/links/path/per_page/to/total. Null links indicate no previous/next page. Legacy salary has unspecified units/period; see Task 1.
++
++## Account and bookmark responses
++
++GET /api/v1/me:
++
++```json
++{"data":{"id":15,"name":"Example Candidate","email":"candidate@example.test","verified":true}}
++```
++
++GET /api/v1/me/saved-jobs?page=1 (fixed page size 15; unreadable/private jobs omitted):
++
++```json
++{"data":[{"id":123,"title":"Laravel Developer"}],"meta":{"current_page":1,"last_page":1,"total":1}}
++```
++
++POST /api/v1/me/saved-jobs (verified stateful session, not a bearer-only client):
++
++```js
++const key = crypto.randomUUID();
++await fetch('/api/v1/me/saved-jobs', {
++  method: 'POST', credentials: 'same-origin',
++  headers: {...headers, 'Content-Type': 'application/json', 'Idempotency-Key': key},
++  body: JSON.stringify({job_id: 123})
++});
++```
++
++```json
++{"data":{"job_id":123,"saved":true}}
++```
++
++job_id is a positive integer, Idempotency-Key is a random 16–128 character key containing only letters, digits, dot, underscore, tilde or hyphen. A successful repeated request returns the same response with Idempotency-Replayed: true within 24 hours; first execution returns false. Different valid job ID for the same key returns 409. Job visibility is rechecked before replay. Keys are scoped by account and operation; send a new key for a new operation.
++
++POST /api/v1/session/check (no body; verified stateful session and CSRF):
++
++```json
++{"data":{"authenticated":true}}
++```
++
++## Partner responses
++
++GET /api/v1/partner/companies/8/jobs?page=1 (fixed page size 15). Results include tenant-resolved, non-soft-deleted jobs, including draft/closed statuses where authorized. The company comes from the path and is checked against current recruitment access; platform privilege alone is not sufficient.
++
++```json
++{"data":[{"id":123,"title":"Laravel Developer","status":"draft"}],"meta":{"current_page":1,"last_page":1,"total":1}}
++```
++
++GET /api/v1/partner/status (machine grant only):
++
++```json
++{"data":{"integration":"recruitment-partner","status":"available"}}
++```
++
++## Business API errors
++
++```json
++{"error":{"code":"validation_failed","message":"The given data was invalid.","details":{"per_page":["The per page field must not be greater than 50."]}}}
++```
++
++```json
++{"error":{"code":"forbidden","message":"Forbidden","details":{}}}
++```
++
++| Status | Code | Meaning |
++|---|---|---|
++| 400 | bad_request | Malformed request |
++| 401 | unauthenticated | Missing, expired, revoked or invalid credentials |
++| 403 | forbidden | Incorrect scope, credential type or membership |
++| 404 | not_found | Missing/hidden resource, unknown route/version or disabled partner API |
++| 405 | method_not_allowed | Wrong HTTP verb |
++| 409 | conflict | Conflicting idempotency key |
++| 419 | csrf_token_mismatch | Missing/invalid CSRF token |
++| 422 | validation_failed / unprocessable_entity | Invalid input |
++| 429 | too_many_requests | Rate limit; respect Retry-After |
++| 500 | server_error | Unexpected failure, no stack trace |
++
++Non-validation error details are an empty object. Protocol headers such as Allow, Retry-After and WWW-Authenticate are retained when present. Public jobs: 60/minute/IP across both endpoints. Private API: 60/minute/account plus 120/minute/IP; bookmark writes also 20/minute/account plus 60/minute/IP. Partner routes: 30/minute/IP. Trust only configured reverse proxies.
++
++## Verification
++
++```sh
++php artisan route:list --path=api/v1
++php artisan route:list --path=oauth
++php artisan test
++```
++
++The existing feature tests remain the regression suite. Formal contract testing, machine-readable OpenAPI, Swagger and Postman are deferred.
+diff --git a/docs/phase-8/phase-8-tasks-4-5-http-private-storage.md b/docs/phase-8/phase-8-tasks-4-5-http-private-storage.md
+new file mode 100644
+index 0000000..11b4a62
+--- /dev/null
++++ b/docs/phase-8/phase-8-tasks-4-5-http-private-storage.md
+@@ -0,0 +1,59 @@
++# Phase 8 — Tasks 4 and 5 (selective implementation)
++
++## Task 4 — External HTTP integration
++
++A deliberately small operational example uses Laravel's HTTP client to look up a public GitHub portfolio profile on demand:
++
++```sh
++php artisan integrations:github-profile USERNAME
++```
++
++The command is CLI-only and read-only. There is no new public API, automated candidate score, database storage, tenant-data export or background integration. It returns the canonical username and profile URL, not an assertion of identity or employment suitability. Existing Socialite OAuth calls already have bounded Guzzle timeouts; do not blindly retry OAuth code exchange or payment requests.
++
++### Implementation
++
++- GitHubProfileClient uses fixed HTTPS api.github.com/users/{username}, strict username validation, HTTP GET, explicit API version/Accept/User-Agent, 2-second connection and 5-second request timeout per attempt.
++- Optional GITHUB_PORTFOLIO_TOKEN is a separately configured least-privilege service credential. Public profiles can be retrieved without it. Never place tokens in query strings, source control, logs or user input. Pass through config/services.php; configure via environment/secrets and rebuild config cache.
++- No redirects, so an upstream redirect cannot carry credentials to another service. A renamed username may need manual correction.
++- Two attempts maximum, 200 ms delay only for connection failure or HTTP 502/503/504. No retry for 401/403/404/429, redirects or invalid response. On rate limits wait according to provider guidance rather than retry immediately.
++- Status and response validation are explicit. Return only a validated login and a locally constructed HTTPS profile URL. Failures are mapped to safe reasons; never attach raw upstream exceptions, bodies or credentials.
++- HTTP fakes prevent real requests in tests. Test success, credentials, retries, exhausted retries, connection failure, non-retryable status, invalid input/response and sanitized errors.
++
++Reference: https://docs.github.com/en/rest/users/users and https://laravel.com/docs/12.x/http-client
++
++Circuit breakers, advanced resilience/observability, async provider jobs and actual partner/calendar integration are deferred.
++
++## Task 5 — Local private document storage audit
++
++The project already has private local storage, authorized recruiter CV downloads, owner-only resume downloads, saved resume snapshots, upload validation (server-detected PDF MIME, PDF extension, 2 MiB), UUID filenames, quotas, and durable pending CV upload reconciliation. Preserve them.
++
++Existing web routes (session authentication, verified email, CSRF for writes):
++
++| Route | Access |
++|---|---|
++| POST /resumes (multipart resume) | Candidate's own private resume |
++| GET /resumes/{resume} | Verified resume owner |
++| POST /job/{job}/application (multipart cv or resume_id, expected_salary) | Eligible applicant |
++| GET /job-applications/{jobApplication}/cv | Active recruiting membership in the application job's company; withdrawn applications denied |
++
++New safeguards:
++
++- Disable framework file-serving on both local and private disks. Both currently point to storage/app/private; only storage/app/public is linked to public/storage. Never create a symlink to the private root or configure a web-server alias to it.
++- Explicit private permissions for CV and resume writes and snapshots, and private directory visibility.
++- Downloads follow the existing policies before resolving any storage file. CV paths must match the application job ID and generated UUID namespace, or legacy cvs/{generated-basename}.pdf. Unexpected paths, traversal or references to other job namespaces are denied. Resume paths must match the candidate ID and UUID namespace.
++- Stream attachment with no-store and nosniff headers. Missing files return 404; storage read failures before streaming return 503 rather than exposing internal paths. Failures during transmission cannot undo already-sent bytes.
++- Tests exercise actual file bytes (forged claimed MIME), extension, size, private visibility, denied foreign paths and missing/unreadable documents. Existing policy tests cover owner/recruiter access and tenant boundaries.
++
++Deployment: run the web server from public/ only, ensure the application user owns the private storage directory and existing files are inaccessible to unrelated OS users, and back up private documents securely along with the database. Do not modify old private file filenames without reconciling metadata. Legacy uploads cannot be retroactively bound to a job by path alone; review legacy metadata during a future migration. MIME and extension validation are not malware scanning or proof that a PDF is harmless.
++
++S3, IAM, presigned URLs, lifecycle/retention policy and malware scanning are deferred. No cloud provider packages, credentials, storage migration or public document routes are added.
++
++## Verify
++
++```sh
++php artisan optimize:clear
++php artisan test --filter='GitHubProfileClientTest|PrivateDocumentHardeningTest|FileStorageTest|RecruitmentEssentialsTest|TenantRbacTest'
++php artisan test
++```
++
++GitHub is mocked, not called live during automated testing. The command is ready for manual testing with network access. Tests use SQLite and fake/local storage; verify real deployment directory permissions separately.
+diff --git a/tests/Feature/Integrations/GitHubProfileClientTest.php b/tests/Feature/Integrations/GitHubProfileClientTest.php
+new file mode 100644
+index 0000000..b123ecf
+--- /dev/null
++++ b/tests/Feature/Integrations/GitHubProfileClientTest.php
+@@ -0,0 +1,115 @@
++<?php
++
++namespace Tests\Feature\Integrations;
++
++use App\Exceptions\ExternalServiceException;
++use App\Services\Integrations\GitHubProfileClient;
++use Illuminate\Http\Client\Request;
++use Illuminate\Support\Facades\Http;
++use InvalidArgumentException;
++use PHPUnit\Framework\Attributes\DataProvider;
++use Tests\TestCase;
++
++class GitHubProfileClientTest extends TestCase
++{
++    protected function setUp(): void
++    {
++        parent::setUp();
++        Http::preventStrayRequests();
++        config(['services.github_portfolio.token' => null]);
++    }
++
++    public function test_public_get_uses_fixed_host_configured_credentials_and_explicit_response_fields(): void
++    {
++        config(['services.github_portfolio.token' => 'test-service-token']);
++        Http::fake(['https://api.github.com/users/example' => Http::response([
++            'login' => 'Example', 'email' => 'do-not-return@example.test', 'html_url' => 'https://untrusted.test',
++        ])]);
++
++        $this->assertSame(['username' => 'Example', 'profile_url' => 'https://github.com/Example'],
++            app(GitHubProfileClient::class)->lookup('example'));
++        Http::assertSent(fn (Request $request) => $request->method() === 'GET'
++            && $request->url() === 'https://api.github.com/users/example'
++            && $request->hasHeader('Authorization', 'Bearer test-service-token')
++            && $request->hasHeader('X-GitHub-Api-Version', '2026-03-10'));
++        Http::assertSentCount(1);
++    }
++
++    public function test_only_transient_read_errors_are_retried_once(): void
++    {
++        Http::fake(['https://api.github.com/users/example' => Http::sequence()
++            ->push(['message' => 'temporary upstream failure'], 503)->push(['login' => 'example'], 200)]);
++        $this->assertSame('example', app(GitHubProfileClient::class)->lookup('example')['username']);
++        Http::assertSentCount(2);
++        Http::assertSent(fn (Request $request) => !$request->hasHeader('Authorization'));
++    }
++
++    public function test_connection_failure_is_bounded_and_redacted(): void
++    {
++        $attempts = 0;
++        Http::fake(function () use (&$attempts) {
++            ++$attempts;
++
++            return Http::failedConnection('sensitive upstream diagnostic');
++        });
++        try {
++            app(GitHubProfileClient::class)->lookup('example');
++            $this->fail('Expected connection failure.');
++        } catch (ExternalServiceException $exception) {
++            $this->assertSame('unavailable', $exception->reason);
++            $this->assertStringNotContainsString('sensitive', $exception->getMessage());
++            $this->assertNull($exception->getPrevious());
++        }
++        $this->assertSame(2, $attempts);
++    }
++
++    public static function nonRetryableStatuses(): array
++    {
++        return [[401, 'credentials_rejected'], [403, 'access_denied'], [404, 'not_found'],
++            [429, 'rate_limited'], [302, 'request_failed'], [500, 'request_failed']];
++    }
++
++    #[DataProvider('nonRetryableStatuses')]
++    public function test_non_retryable_failures_do_not_leak_provider_data(int $status, string $reason): void
++    {
++        Http::fake(['https://api.github.com/users/example' => Http::response(['message' => 'private diagnostic'], $status)]);
++        try {
++            app(GitHubProfileClient::class)->lookup('example');
++            $this->fail('Expected external service failure.');
++        } catch (ExternalServiceException $exception) {
++            $this->assertSame($reason, $exception->reason);
++            $this->assertStringNotContainsString('private diagnostic', $exception->getMessage());
++        }
++        Http::assertSentCount(1);
++    }
++
++    public function test_rate_limit_headers_do_not_trigger_retries(): void
++    {
++        Http::fake(['https://api.github.com/users/example' => Http::response([], 403, ['X-RateLimit-Remaining' => '0'])]);
++        $this->artisan('integrations:github-profile', ['username' => 'example'])
++            ->expectsOutput('GitHub profile lookup failed: rate_limited')->assertFailed();
++        Http::assertSentCount(1);
++    }
++
++    public function test_persistent_transient_failure_stops_after_two_attempts(): void
++    {
++        Http::fake(['https://api.github.com/users/example' => Http::sequence()->push([], 502)->push([], 504)]);
++        $this->artisan('integrations:github-profile', ['username' => 'example'])
++            ->expectsOutput('GitHub profile lookup failed: unavailable')->assertFailed();
++        Http::assertSentCount(2);
++    }
++
++    public function test_invalid_payload_and_invalid_input_fail_closed(): void
++    {
++        Http::fake(['https://api.github.com/users/example' => Http::response(['login' => 'different'], 200)]);
++        $this->artisan('integrations:github-profile', ['username' => 'example'])
++            ->expectsOutput('GitHub profile lookup failed: invalid_response')->assertFailed();
++        Http::assertSentCount(1);
++        try {
++            app(GitHubProfileClient::class)->lookup('https://127.0.0.1/secret');
++            $this->fail('Expected invalid input rejection.');
++        } catch (InvalidArgumentException) {
++            Http::assertSentCount(1);
++        }
++    }
++}
+diff --git a/tests/Feature/Security/PrivateDocumentHardeningTest.php b/tests/Feature/Security/PrivateDocumentHardeningTest.php
+new file mode 100644
+index 0000000..6cc1399
+--- /dev/null
++++ b/tests/Feature/Security/PrivateDocumentHardeningTest.php
+@@ -0,0 +1,98 @@
++<?php
++
++namespace Tests\Feature\Security;
++
++use App\Models\Employer;
++use App\Models\Job;
++use App\Models\JobApplication;
++use App\Models\Resume;
++use App\Models\User;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Http\UploadedFile;
++use Illuminate\Support\Facades\Storage;
++use Illuminate\Support\Str;
++use League\Flysystem\UnableToReadFile;
++use Tests\TestCase;
++
++class PrivateDocumentHardeningTest extends TestCase
++{
++    use RefreshDatabase;
++
++    public function test_direct_private_storage_routes_are_disabled(): void
++    {
++        $this->assertFalse(config('filesystems.disks.local.serve'));
++        $this->assertFalse(config('filesystems.disks.private.serve'));
++        $this->assertSame([public_path('storage') => storage_path('app/public')], config('filesystems.links'));
++        $this->get('/storage/cvs/sensitive.pdf')->assertNotFound();
++    }
++
++    public function test_download_rejects_cross_job_private_path_while_preserving_legacy_paths(): void
++    {
++        Storage::fake('private');
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $other = Job::factory()->create();
++        $candidate = User::factory()->create();
++        $application = JobApplication::factory()->for($job)->for($candidate)->create(['cv_path' => 'cvs/legacy.pdf']);
++        Storage::disk('private')->put('cvs/legacy.pdf', 'legacy');
++        $url = route('job-applications.cv.download', $application);
++        $this->actingAs($owner)->get($url)->assertDownload("CV-{$application->id}.pdf")
++            ->assertHeader('X-Content-Type-Options', 'nosniff');
++        foreach (['reports/recruitment/private.pdf', 'cvs/../reports/recruitment/private.pdf',
++            "cvs/jobs/{$other->id}/".Str::uuid().'.pdf'] as $path) {
++            $application->forceFill(['cv_path' => $path])->save();
++            $this->get($url)->assertNotFound();
++        }
++        $application->forceFill(['cv_path' => 'cvs/missing.pdf'])->save();
++        $this->get($url)->assertNotFound();
++    }
++
++    public function test_unreadable_document_returns_503_before_streaming(): void
++    {
++        $owner = User::factory()->create();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $application = JobApplication::factory()->for($job)->create(['cv_path' => 'cvs/legacy.pdf']);
++        $disk = \Mockery::mock(\Illuminate\Filesystem\FilesystemAdapter::class);
++        $disk->shouldReceive('exists')->with('cvs/legacy.pdf')->once()->andReturnTrue();
++        $disk->shouldReceive('readStream')->with('cvs/legacy.pdf')->once()
++            ->andThrow(UnableToReadFile::fromLocation('cvs/legacy.pdf'));
++        Storage::shouldReceive('disk')->with('private')->once()->andReturn($disk);
++        $this->actingAs($owner)->get(route('job-applications.cv.download', $application))->assertStatus(503);
++    }
++
++    public function test_pdf_validation_checks_actual_content_extension_and_size(): void
++    {
++        Storage::fake('private');
++        $user = User::factory()->create();
++        $job = Job::factory()->create();
++        $temp = tempnam(sys_get_temp_dir(), 'jp-pdf-');
++        try {
++            file_put_contents($temp, 'not a PDF');
++            $forged = new UploadedFile($temp, 'resume.pdf', 'application/pdf', null, true);
++            $this->actingAs($user)->postJson(route('resumes.store'), ['resume' => $forged])
++                ->assertUnprocessable()->assertJsonValidationErrors('resume');
++            $this->postJson(route('job.application.store', $job), [
++                'expected_salary' => 50000, 'cv' => $forged,
++            ])->assertUnprocessable()->assertJsonValidationErrors('cv');
++
++            $pdf = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n";
++            file_put_contents($temp, $pdf);
++            $wrongExtension = new UploadedFile($temp, 'resume.txt', 'text/plain', null, true);
++            $this->postJson(route('resumes.store'), ['resume' => $wrongExtension])
++                ->assertUnprocessable()->assertJsonValidationErrors('resume');
++            $this->postJson(route('resumes.store'), ['resume' => UploadedFile::fake()->create('large.pdf', 2049, 'application/pdf')])
++                ->assertUnprocessable()->assertJsonValidationErrors('resume');
++            $this->assertDatabaseCount('resumes', 0);
++            $this->assertDatabaseCount('job_applications', 0);
++            $valid = new UploadedFile($temp, 'resume.pdf', 'application/pdf', null, true);
++            $this->post(route('resumes.store'), ['resume' => $valid])->assertRedirect(route('candidate-profile.edit'));
++            $resume = Resume::sole();
++            $this->assertStringStartsWith("resumes/users/{$user->id}/", $resume->path);
++            $this->assertSame('private', Storage::disk('private')->getVisibility($resume->path));
++            $response = $this->get(route('resumes.show', $resume))->assertDownload("Resume-{$resume->id}.pdf");
++            $this->assertSame($pdf, $response->streamedContent());
++        } finally {
++            @unlink($temp);
++        }
++    }
++}

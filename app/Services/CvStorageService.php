@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\JobApplication;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -25,7 +26,7 @@ class CvStorageService
         $path = $this->reserve($jobId);
         
         try {
-            if (Storage::disk('private')->putFileAs(dirname($path), $file, basename($path)) !== $path) {
+            if (Storage::disk('private')->putFileAs(dirname($path), $file, basename($path), 'private') !== $path) {
                 throw new RuntimeException('Unable to store CV.');
             }
             return $path;
@@ -42,7 +43,7 @@ class CvStorageService
         $path = $this->reserve($jobId);
 
         try {
-            if (!Storage::disk('private')->copy($source, $path)) {
+            if (!Storage::disk('private')->copy($source, $path) || !Storage::disk('private')->setVisibility($path, 'private')) {
                 throw new RuntimeException('Unable to copy saved resume.');
             }
 
@@ -51,6 +52,22 @@ class CvStorageService
             $this->cleanUp($path);
             throw $exception;
         }
+    }
+
+    public function validApplicationPath(JobApplication $application): bool
+    {
+        $path = $application->cv_path;
+        if (!is_string($path)) {
+            return false;
+        }
+        // Legacy uploads used store("cvs", "private") with a generated basename.
+        // Keep them readable, but never allow other private namespaces or traversal.
+        if (preg_match('~^cvs/[A-Za-z0-9_-]{1,128}\.pdf$~D', $path)) {
+            return true;
+        }
+
+        return (bool) preg_match('~^cvs/jobs/([1-9][0-9]*)/([0-9a-f-]{36})\.pdf$~D', $path, $matches)
+            && $matches[1] === (string) $application->job_id && Str::isUuid($matches[2]);
     }
 
     // Called only inside the transaction that inserts the application/history.

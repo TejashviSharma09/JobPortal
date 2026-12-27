@@ -6,9 +6,9 @@ use App\Http\Requests\StoreResumeRequest;
 use App\Models\Resume;
 use App\Models\User;
 use App\Services\ResumeStorageService;
+use App\Services\PrivatePdfDownload;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -58,15 +58,11 @@ class ResumeController extends Controller
         return redirect()->route('candidate-profile.edit')->with('success', __('Resume saved privately.'));
     }
 
-    public function show(Request $request, Resume $resume, ResumeStorageService $storage)
+    public function show(Request $request, Resume $resume, ResumeStorageService $storage, PrivatePdfDownload $download)
     {
         $this->authorize('view', $resume);
-        abort_unless($storage->available($resume, $request->user()), 404);
+        abort_unless($storage->validOwnerPath($resume, $request->user()), 404);
 
-        return Storage::disk('private')->download($resume->path, "Resume-{$resume->id}.pdf", [
-            'Content-Type' => 'application/pdf',
-            'X-Content-Type-Options' => 'nosniff',
-            'Cache-Control' => 'private, no-store',
-        ]);
+        return $download->response($resume->path, "Resume-{$resume->id}.pdf");
     }
 }

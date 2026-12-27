@@ -33,7 +33,7 @@ return [
         'local' => [
             'driver' => 'local',
             'root' => storage_path('app/private'),
-            'serve' => true,
+            'serve' => false, // Application downloads must pass an authorization policy.
             'throw' => false,
             'report' => false,
         ],
@@ -48,11 +48,13 @@ return [
             'report' => false,
         ],
 
-        // a disk entry to add the CV pdfs visible only to the employer 
+        // Private documents and reports: never serve this root directly.
         "private" => [
             "driver" => "local",
             "root" => storage_path("app/private"),
             "visibility" => "private",
+            "directory_visibility" => "private",
+            "serve" => false,
             'throw' => true,
         ], 
 

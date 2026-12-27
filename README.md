@@ -7,6 +7,11 @@
 <a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
 </p>
 
+## JobPortal implementation references
+
+- [Version 1 API endpoints, auth and errors](docs/phase-8/phase-8-task-3-api-reference.md)
+- [HTTP integration and private local document storage](docs/phase-8/phase-8-tasks-4-5-http-private-storage.md)
+
 ## About Laravel
 
 Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
