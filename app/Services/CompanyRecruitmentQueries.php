@@ -48,6 +48,8 @@ class CompanyRecruitmentQueries
         return $company->jobs()
             ->tenantResolved()
             ->cardColumns()
+            ->addSelect(['job_listings.submitted_at', 'job_listings.reviewed_at',
+                'job_listings.review_version', 'job_listings.rejection_reason', 'job_listings.scheduled_publish_at'])
             ->withTrashed()
             ->filter(['search' => $filters['search'] ?? null])
             ->when(($filters['archive'] ?? null) === 'active', fn ($query) => $query->withoutTrashed())

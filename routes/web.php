@@ -144,8 +144,18 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             ->withTrashed()
             ->name('employer-job-post.applications');
         
+        Route::get('employer-job-post/{job}/preview', [JobLifecycleController::class, 'preview'])
+            ->withTrashed()->name('employer-job-post.preview');
+        Route::patch('employer-job-post/{job}/submit-review', [JobLifecycleController::class, 'submit'])
+            ->middleware('throttle:30,1')->name('employer-job-post.submit-review');
+        Route::patch('employer-job-post/{job}/reject', [JobLifecycleController::class, 'reject'])
+            ->middleware('throttle:30,1')->name('employer-job-post.reject');
+        Route::patch('employer-job-post/{job}/cancel-review', [JobLifecycleController::class, 'cancel'])
+            ->middleware('throttle:30,1')->name('employer-job-post.cancel-review');
+        Route::post('employer-job-post/{job}/duplicate', [JobLifecycleController::class, 'duplicate'])
+            ->withTrashed()->middleware('throttle:15,1')->name('employer-job-post.duplicate');
         Route::patch('employer-job-post/{job}/publish', [JobLifecycleController::class, 'publish'])
-            ->name('employer-job-post.publish');
+            ->middleware('throttle:30,1')->name('employer-job-post.publish');
         Route::patch('employer-job-post/{job}/close', [JobLifecycleController::class, 'close'])
             ->name('employer-job-post.close');
         

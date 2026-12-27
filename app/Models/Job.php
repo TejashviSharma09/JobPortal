@@ -39,6 +39,9 @@ class Job extends Model
         return [
             'experience' => ExperienceLevel::class,
             'status' => JobStatus::class,
+            'submitted_at' => 'immutable_datetime',
+            'reviewed_at' => 'immutable_datetime',
+            'scheduled_publish_at' => 'immutable_datetime',
             'published_at' => 'immutable_datetime',
             'closed_at' => 'immutable_datetime',
             'expires_at' => 'immutable_datetime',
@@ -145,7 +148,7 @@ class Job extends Model
     // Expiry is effective immediately without queue/scheduler execution.
     public function effectiveStatus(?CarbonInterface $at = null): JobStatus
     {
-        if ($this->status === JobStatus::Published && $this->expires_at
+        if (in_array($this->status, [JobStatus::Published, JobStatus::Scheduled], true) && $this->expires_at
             && $this->expires_at->lte($at ?? now())) {
             return JobStatus::Expired;
         }
@@ -162,10 +165,10 @@ class Job extends Model
             JobStatus::Expired => $query->where(function (Builder $query) use ($at) {
                 $query->where('job_listings.status', JobStatus::Expired->value)
                     ->orWhere(fn (Builder $published) => $published
-                        ->where('job_listings.status', JobStatus::Published->value)
+                        ->whereIn('job_listings.status', [JobStatus::Published->value, JobStatus::Scheduled->value])
                         ->where('job_listings.expires_at', '<=', $at));
             }),
-            JobStatus::Published => $query->where('job_listings.status', JobStatus::Published->value)
+            JobStatus::Published, JobStatus::Scheduled => $query->where('job_listings.status', $status->value)
                 ->where(fn (Builder $expiry) => $expiry->whereNull('job_listings.expires_at')
                     ->orWhere('job_listings.expires_at', '>', $at)),
             default => $query->where('job_listings.status', $status->value),

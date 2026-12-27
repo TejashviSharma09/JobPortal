@@ -14,8 +14,10 @@ class PublishJobRequest extends FormRequest
     public function rules(): array
     {
         return [
-            // UI and input contract explicitly use UTC. No scheduled publication.
+            // UI and input contract explicitly use UTC.
             'expires_at' => ['nullable', 'date_format:Y-m-d\TH:i', 'after:now'],
+            'scheduled_publish_at' => ['nullable', 'date_format:Y-m-d\TH:i', 'after:now'],
+            'review_version' => ['nullable', 'uuid'],
         ];
     }
 }

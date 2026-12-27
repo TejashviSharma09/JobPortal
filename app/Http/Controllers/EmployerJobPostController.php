@@ -87,7 +87,7 @@ class EmployerJobPostController extends Controller
         });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $company->id])
-            ->with('success', 'Draft job created. Publish it when ready.');
+            ->with('success', 'Draft job created. Submit for review or publish if authorized.');
     }
 
     public function edit(Job $employerJobPost)

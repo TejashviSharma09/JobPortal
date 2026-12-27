@@ -58,6 +58,7 @@
     @error('status') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
     @error('expires_at') <p class="mb-4 text-sm text-red-700">{{ $message }}</p> @enderror
 
+    @php($canApprove = auth()->user()->can('manageRecruiters', $company))
     @forelse ( $jobs as $job ) 
         <x-job-card :$job>
 
@@ -73,27 +74,32 @@
             @if($job->closed_at)
                 <p class="text-xs text-slate-500">Closed {{ $job->closed_at->format('Y-m-d H:i') }} UTC</p>
             @endif
-            @unless($job->trashed())
-                @if($job->effectiveStatus() === \App\Enums\JobStatus::Draft)
-                    <form class="my-3 flex flex-wrap items-end gap-2" method="POST" action="{{ route('employer-job-post.publish', $job) }}">
+            @if($job->scheduled_publish_at && $job->status === \App\Enums\JobStatus::Scheduled)
+                <p class="text-xs text-slate-500">Scheduled {{ $job->scheduled_publish_at->format('Y-m-d H:i') }} UTC</p>
+            @endif
+            @if($job->rejection_reason)
+                <p class="text-sm text-red-700">Rejection reason: {{ $job->rejection_reason }}</p>
+            @endif
+            <div class="my-3 flex flex-wrap gap-2">
+                <x-link-button :href="route('employer-job-post.preview', $job)">
+                    {{ $job->status === \App\Enums\JobStatus::PendingApproval ? 'Review posting' : 'Preview / lifecycle' }}
+                </x-link-button>
+                @if(!$job->trashed() && $job->effectiveStatus() === \App\Enums\JobStatus::Published)
+                    <x-link-button :href="route('jobs.show', $job)">View public job</x-link-button>
+                    <form method="POST" action="{{ route('employer-job-post.close', $job) }}">
                         @csrf
                         @method('PATCH')
-                        <label class="text-xs">Optional expiry (UTC)
-                            <input class="block rounded border border-slate-300 p-1" type="datetime-local" name="expires_at">
-                        </label>
-                        <x-button>Publish</x-button>
+                        <x-button>Close</x-button>
                     </form>
-                @elseif($job->effectiveStatus() === \App\Enums\JobStatus::Published)
-                    <div class="my-3 flex items-center gap-2">
-                        <x-link-button :href="route('jobs.show', $job)">View public job</x-link-button>
-                        <form method="POST" action="{{ route('employer-job-post.close', $job) }}">
-                            @csrf
-                            @method('PATCH')
-                            <x-button>Close</x-button>
-                        </form>
-                    </div>
                 @endif
-            @endunless
+                @if(!$job->trashed() && in_array($job->status, [\App\Enums\JobStatus::Draft, \App\Enums\JobStatus::Rejected], true))
+                    <form method="POST" action="{{ route('employer-job-post.submit-review', $job) }}">
+                        @csrf
+                        @method('PATCH')
+                        <x-button>Submit for approval</x-button>
+                    </form>
+                @endif
+            </div>
 
             <div class="mb-4 text-sm text-slate-500">
                 
@@ -105,9 +111,16 @@
                  re-check membership independently on every direct request. --}}
             <div class="flex space-x-2 items-center">
                 
-                @if(!$job->trashed() && !$job->job_applications_count)
+                @if(!$job->trashed() && !$job->job_applications_count &&
+                    (in_array($job->status, [\App\Enums\JobStatus::Draft, \App\Enums\JobStatus::Rejected], true)
+                        || ($canApprove && $job->status === \App\Enums\JobStatus::Published)))
                     <x-link-button :href="route('employer-job-post.edit', $job)">Edit</x-link-button>
                 @endif
+
+                <form action="{{ route('employer-job-post.duplicate', $job) }}" method="POST">
+                    @csrf
+                    <x-button>Duplicate as draft</x-button>
+                </form>
 
                 @if($job->trashed())
                     <form action="{{ route('employer-job-post.restore', $job) }}" method="POST">

@@ -59,7 +59,7 @@ class JobLifecycleTest extends TestCase
 
         $this->get(route('jobs.show', $job))->assertNotFound();
         $this->get(route('employer-job-post.index', ['company_id' => $company->id]))
-            ->assertOk()->assertSee('New draft job')->assertSee('Publish');
+            ->assertOk()->assertSee('New draft job')->assertSee('Submit for approval');
         $this->put(route('employer-job-post.update', $job), $this->payload($company, [
             'title' => 'Edited draft', 'status' => 'published',
         ]))->assertRedirect();

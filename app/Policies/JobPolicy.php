@@ -3,6 +3,7 @@
 namespace App\Policies;
 
 use App\Models\Company;
+use App\Enums\JobStatus;
 use App\Models\User;
 use App\Models\Job;
 use Illuminate\Auth\Access\Response;
@@ -55,6 +56,13 @@ class JobPolicy
         if ($job->trashed() || !$this->recruits($user, $job)) {
             return false;
         }
+        // Freeze content during review and scheduling; recruiters cannot bypass
+        // approval by editing an already-published job.
+        if (!in_array($job->status, [JobStatus::Draft, JobStatus::Rejected], true)
+            && !($job->status === JobStatus::Published && $this->publish($user, $job))) {
+            return Response::deny('This job cannot be edited in its current lifecycle state.');
+        }
+
         return $job->jobApplications()->exists()
         ? Response::deny('Cannot edit jobs with active applications')
         : true;
@@ -95,9 +103,24 @@ class JobPolicy
         return $user->hasVerifiedEmail() && $this->view($user, $job);
     }
 
-    public function publish(User $user, Job $job): bool
+    public function submitForApproval(User $user, Job $job): bool
     {
         return !$job->trashed() && $this->recruits($user, $job);
+    }
+
+    public function publish(User $user, Job $job): bool
+    {
+        if (!$this->submitForApproval($user, $job)) {
+            return false;
+        }
+        $company = $job->company()->first();
+
+        return $company && Gate::forUser($user)->allows('manageRecruiters', $company);
+    }
+
+    public function duplicate(User $user, Job $job): bool
+    {
+        return $this->recruits($user, $job);
     }
 
     public function close(User $user, Job $job): bool
