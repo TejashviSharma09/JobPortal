@@ -1,4 +1,7 @@
 <x-layout>
+    <div data-realtime="recruitment" data-recipient="{{ $company->id }}" hidden role="status" class="mb-3 rounded bg-blue-100 p-3 text-sm">Recruitment activity changed. <a href="" class="underline">Refresh dashboard</a></div>
+    <p data-presence="{{ $company->id }}" hidden class="mb-3 text-sm"></p>
+    <a class="mb-4 inline-block text-sm underline" href="{{ route('recruiter-candidates.index', $company) }}">Search discoverable candidates</a>
     <div class="mb-5 flex flex-wrap items-center justify-between gap-2">
         <div>
             <h1 class="text-xl font-semibold">{{ $company->name }} — Recruitment dashboard</h1>

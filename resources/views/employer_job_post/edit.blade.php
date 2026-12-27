@@ -42,6 +42,7 @@
                     />
                 </div>
                 
+                @include('employer_job_post.discovery-fields')
                 <div class="col-span-2">
                     <x-button class="w-full">Update</x-button>
                 </div>

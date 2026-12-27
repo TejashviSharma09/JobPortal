@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Model;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 // use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -53,6 +54,11 @@ class Job extends Model
             'employment_type' => EmploymentType::class,
             'work_arrangement' => WorkArrangement::class,
         ];
+    }
+
+    public function skills(): BelongsToMany
+    {
+        return $this->belongsToMany(Skill::class, 'job_skills', 'job_id', 'skill_id')->withTimestamps();
     }
 
     public function company(): BelongsTo
@@ -183,7 +189,7 @@ class Job extends Model
             'job_listings.title', 'job_listings.location', 'job_listings.salary',
             'job_listings.experience', 'job_listings.category', 'job_listings.category_id',
             'job_listings.location_id', 'job_listings.salary_min', 'job_listings.salary_max',
-            'job_listings.currency', 'job_listings.salary_period',
+            'job_listings.currency', 'job_listings.salary_period', 'job_listings.work_arrangement', 'job_listings.employment_type',
             'job_listings.created_at', 'job_listings.deleted_at',
             'job_listings.status', 'job_listings.published_at', 'job_listings.closed_at', 'job_listings.expires_at',
         ]);
@@ -246,6 +252,30 @@ class Job extends Model
                 $query->where('salary', '>=', $filters['min_salary']))
             ->when(isset($filters['max_salary']), fn (Builder $query) =>
                 $query->where('salary', '<=', $filters['max_salary']))
+            ->when(isset($filters['currency'], $filters['salary_period']), fn (Builder $query) =>
+                $query->where('job_listings.currency', $filters['currency'])
+                    ->where('job_listings.salary_period', $filters['salary_period'])
+                    ->whereNotNull('job_listings.salary_min')->whereNotNull('job_listings.salary_max')
+                    ->whereColumn('job_listings.salary_max', '>=', 'job_listings.salary_min'))
+            // Structured salary ranges overlap the requested range; no FX or period conversion.
+            ->when(isset($filters['salary_from']), fn (Builder $query) => $query->where('job_listings.salary_max', '>=', $filters['salary_from']))
+            ->when(isset($filters['salary_to']), fn (Builder $query) => $query->where('job_listings.salary_min', '<=', $filters['salary_to']))
+            ->when($filters['location_id'] ?? null, fn (Builder $query, $id) => $query->where('job_listings.location_id', $id))
+            ->when($filters['location'] ?? null, fn (Builder $query, $location) =>
+                $query->where(fn (Builder $q) => $q->whereHas('locationRecord', fn (Builder $record) =>
+                    $record->where(fn (Builder $parts) => $parts->where('city', 'like', "%{$location}%")
+                        ->orWhere('region', 'like', "%{$location}%")->orWhere('country_code', 'like', "%{$location}%")))
+                    ->orWhere(fn (Builder $legacy) => $legacy->whereNull('job_listings.location_id')->where('job_listings.location', 'like', "%{$location}%"))))
+            ->when($filters['work_arrangement'] ?? null, fn (Builder $query, $value) => $query->where('job_listings.work_arrangement', $value))
+            ->when($filters['employment_type'] ?? null, fn (Builder $query, $value) => $query->where('job_listings.employment_type', $value))
+            ->when($filters['skill_name'] ?? null, fn (Builder $query, $name) =>
+                $query->whereHas('skills', fn (Builder $skill) => $skill->where('skills.name', 'like', "%{$name}%")))
+            ->when(!empty($filters['skills']), function (Builder $query) use ($filters) {
+                // Each requested skill must be present (AND semantics).
+                foreach ($filters['skills'] as $skillId) {
+                    $query->whereHas('skills', fn (Builder $skill) => $skill->where('skills.id', $skillId));
+                }
+            })
             ->when($filters['experience'] ?? null, fn (Builder $query, $level) =>
                 $query->forExperience($level))
             ->when($filters['category'] ?? null, fn (Builder $query, $category) =>

@@ -38,6 +38,7 @@
                     />
                 </div>
                 
+                @include('employer_job_post.discovery-fields')
                 <div class="col-span-2">
                     <x-button class="w-full">Save draft</x-button>
                 </div>

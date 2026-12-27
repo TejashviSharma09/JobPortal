@@ -34,6 +34,7 @@ class DuplicateJob
             if (!$copy->saveOrFail()) {
                 throw new RuntimeException('Unable to duplicate job.');
             }
+            $copy->skills()->sync($source->skills()->pluck('skills.id')->all());
             $companyId = $company->id;
             DB::afterCommit(fn () => app(RecruitmentCache::class)->invalidate('company:counts:'.$companyId));
 

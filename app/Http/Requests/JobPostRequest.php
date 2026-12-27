@@ -3,6 +3,8 @@
 namespace App\Http\Requests;
 
 use App\Enums\ExperienceLevel;
+use App\Enums\EmploymentType;
+use App\Enums\WorkArrangement;
 use App\Enums\SalaryPeriod;
 use App\Models\Company;
 use App\Models\Job;
@@ -59,6 +61,11 @@ class JobPostRequest extends FormRequest
             'salary_max' => ['nullable', 'numeric', 'decimal:0,2', 'gte:salary', 'max:999999999999.99'],
             'description' => ['required', 'string', 'max:10000'],
             'experience' => ['required', 'string', Rule::enum(ExperienceLevel::class)],
+            'work_arrangement' => ['nullable', Rule::enum(WorkArrangement::class)],
+            'employment_type' => ['nullable', Rule::enum(EmploymentType::class)],
+            'skills_present' => ['sometimes', 'accepted'],
+            'skills' => ['nullable', 'array', 'max:20'],
+            'skills.*' => ['required', 'integer', 'distinct', 'exists:skills,id'],
             'category' => ['required', 'string', Rule::in(Job::$categories)],
         ];
     }

@@ -10,6 +10,9 @@ use App\Http\Controllers\CandidateProfileController;
 use App\Http\Controllers\CandidateHistoryController;
 use App\Http\Controllers\RecruiterCandidateProfileController;
 use App\Http\Controllers\SavedJobController;
+use App\Http\Controllers\SavedSearchController;
+use App\Http\Controllers\JobRecommendationController;
+use App\Http\Controllers\RealtimeChannelController;
 use App\Http\Controllers\ResumeController;
 use App\Http\Controllers\CompanyProfileController;
 use App\Http\Controllers\CompanyMembershipController;
@@ -71,6 +74,8 @@ Route::middleware(["auth", "auth.session"])->group(function() {
         ->middleware('throttle:verification-resend')->name('verification.send');
 
     Route::middleware('verified')->group(function () {
+        Route::post('broadcasting/auth', RealtimeChannelController::class)
+            ->middleware('throttle:60,1')->name('realtime.auth');
         Route::get('candidate-profile', [CandidateProfileController::class, 'edit'])->name('candidate-profile.edit');
         Route::patch('candidate-profile', [CandidateProfileController::class, 'update'])
             ->middleware('throttle:20,1')->name('candidate-profile.update');
@@ -80,9 +85,17 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             ->whereIn('kind', ['education', 'work'])->whereNumber('entry')->middleware('throttle:30,1')->name('candidate-history.update');
         Route::delete('candidate-history/{kind}/{entry}', [CandidateHistoryController::class, 'destroy'])
             ->whereIn('kind', ['education', 'work'])->whereNumber('entry')->middleware('throttle:30,1')->name('candidate-history.destroy');
+        Route::get('companies/{company}/candidates', [RecruiterCandidateProfileController::class, 'index'])
+            ->middleware('throttle:60,1')->name('recruiter-candidates.index');
         Route::get('companies/{company}/candidates/{candidateProfile}', [RecruiterCandidateProfileController::class, 'show'])
             ->middleware('throttle:60,1')->name('recruiter-candidates.show');
 
+        Route::get('recommendations', [JobRecommendationController::class, 'index'])->name('recommendations.index');
+        Route::patch('recommendations', [JobRecommendationController::class, 'update'])->middleware('throttle:10,1')->name('recommendations.update');
+        Route::get('saved-searches', [SavedSearchController::class, 'index'])->name('saved-searches.index');
+        Route::post('saved-searches', [SavedSearchController::class, 'store'])->middleware('throttle:20,1')->name('saved-searches.store');
+        Route::patch('saved-searches/{search}', [SavedSearchController::class, 'update'])->whereNumber('search')->middleware('throttle:20,1')->name('saved-searches.update');
+        Route::delete('saved-searches/{search}', [SavedSearchController::class, 'destroy'])->whereNumber('search')->middleware('throttle:20,1')->name('saved-searches.destroy');
         Route::get('saved-jobs', [SavedJobController::class, 'index'])->name('saved-jobs.index');
         Route::post('saved-jobs/{job}', [SavedJobController::class, 'store'])
             ->middleware('throttle:30,1')->name('saved-jobs.store');

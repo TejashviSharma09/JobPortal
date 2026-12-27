@@ -1,4 +1,5 @@
 <x-layout>
+    <div data-realtime="applications" data-recipient="{{ auth()->id() }}" data-auto-refresh="true" hidden role="status"></div>
     <x-breadcrumbs class="mb-4" :links="['My Job Applications' => route('my-job-applications.index'), 'Status history' => '#']" />
     <h1 class="mb-4 text-xl font-semibold">Application #{{ $application->id }} — status history</h1>
     <p class="mb-4 font-medium">Current status: {{ $application->status->label() }}</p>

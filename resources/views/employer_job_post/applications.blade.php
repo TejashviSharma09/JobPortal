@@ -1,4 +1,5 @@
 <x-layout>
+    <div data-realtime="recruitment" data-recipient="{{ $job->company_id }}" hidden role="status" class="mb-3 rounded bg-blue-100 p-3 text-sm">Recruitment activity changed. <a href="" class="underline">Refresh applications</a></div>
     <h1 class="mb-6 text-xl font-semibold">
         Applications for {{ $job->title }}
     </h1>

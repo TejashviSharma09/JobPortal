@@ -1,4 +1,7 @@
 <x-layout>
+    @if($job->skills->isNotEmpty())
+        <p class="mb-3 text-sm">Required skills: {{ $job->skills->pluck('name')->join(', ') }}</p>
+    @endif
     <x-breadcrumbs class="mb-4" :links="['Jobs' => route('jobs.index'), $job->title => '' ]" />
     <x-job-card :$job >
         <p class="text-sm text-slate-500 mb-4">

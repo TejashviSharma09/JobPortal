@@ -5,6 +5,9 @@ namespace App\Http\Controllers;
 use App\Http\Requests\JobFilterRequest;
 use App\Models\Job;
 use App\Services\PublicJobCatalogue;
+use App\Services\JobSearchFilters;
+use App\Models\Skill;
+use App\Models\Location;
 use Illuminate\Pagination\Paginator;
 
 class JobController extends Controller
@@ -15,11 +18,13 @@ class JobController extends Controller
     public function index(JobFilterRequest $request, PublicJobCatalogue $catalogue)
     {   
         $this->authorize('viewAny', Job::class);
-        $filters = $request->validated();
+        $filters = JobSearchFilters::normalize($request->validated());
  
         $jobs = $catalogue->page($filters, Paginator::resolveCurrentPage());
 
-        return view('jobs.index', compact('jobs'));
+        $skills = Skill::orderBy('name')->limit(100)->get()->merge(Skill::whereIn('id', $filters['skills'] ?? [])->get())->unique('id')->sortBy('name');
+        $locations = Location::orderBy('city')->limit(100)->get()->merge(Location::whereKey($filters['location_id'] ?? 0)->get())->unique('id')->sortBy('city');
+        return view('jobs.index', compact('jobs', 'filters', 'skills', 'locations'));
         
     }
 
@@ -30,7 +35,7 @@ class JobController extends Controller
     {
         abort_unless(Job::publiclyVisible()->whereKey($job->id)->exists(), 404);
         $this->authorize('view', $job);
-        $job->load(['company', 'categoryRecord', 'locationRecord']);
+        $job->load(['company', 'categoryRecord', 'locationRecord', 'skills:id,name']);
         $relatedJobs = $catalogue->related($job);
 
         $isSaved = auth()->user()?->savedJobs()->where('job_id', $job->id)->exists() ?? false;

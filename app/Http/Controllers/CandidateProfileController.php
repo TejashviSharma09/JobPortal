@@ -36,7 +36,11 @@ class CandidateProfileController extends Controller
                 throw new \RuntimeException('Candidate profile could not be saved.');
             }
             if ($request->has('skills_present') || $request->has('skills')) {
-                $profile->skills()->sync($request->validated('skills', []));
+                $changes = $profile->skills()->sync($request->validated('skills', []));
+                if ($changes['attached'] || $changes['detached']) {
+                    $profile->forceFill(['recommendations_generated_at' => null, 'recommendations_signature' => null])->saveOrFail();
+                    DB::table('candidate_job_recommendations')->where('candidate_profile_id', $profile->id)->delete();
+                }
             }
         });
 

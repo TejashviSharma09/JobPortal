@@ -1,4 +1,5 @@
 <x-layout>
+    <div data-realtime="applications" data-recipient="{{ auth()->id() }}" data-auto-refresh="true" hidden role="status"></div>
     <x-breadcrumbs class="mb-4" :links="['My Job Applications' => '#']" />
 
     @error('status') <p class="mb-4 text-sm text-red-600">{{ $message }}</p> @enderror

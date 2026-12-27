@@ -32,6 +32,9 @@
             </x-tag>
         </div>
     </div>
+    @if($job->work_arrangement || $job->employment_type)
+        <p class="mb-2 text-sm text-slate-600">{{ ucfirst($job->work_arrangement?->value ?? '') }} {{ str_replace('_', ' ', $job->employment_type?->value ?? '') }}</p>
+    @endif
     <!-- <p>{{ nl2br($job->description) }}</p> -->
     
     {{ $slot }}

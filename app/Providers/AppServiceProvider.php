@@ -32,6 +32,12 @@ class AppServiceProvider extends ServiceProvider
         // Fail fast on accidental N1 queries in development and tests.
         Model::preventLazyLoading($this->app->environment(['local', 'testing']));
 
+        // Register channels for CLI inspection and the active Reverb driver.
+        // The auth endpoint also registers against its live driver in tests.
+        if (config('broadcasting.default') === 'reverb') {
+            require base_path('routes/channels.php');
+        }
+
         // No global Gate::before bypass: platform privileges never imply company access.
         Gate::define('access-platform-admin', fn (User $user): bool =>
             $user->hasVerifiedEmail() && User::query()->whereKey($user->id)

@@ -17,10 +17,14 @@ class CandidateProfile extends Model
 
     protected $attributes = ['visibility' => 'private'];
 
+    protected $hidden = ['recommendations_enabled', 'recommendations_generated_at', 'recommendations_signature'];
+
     protected function casts(): array
     {
         return [
             'experience_months' => 'integer',
+            'recommendations_enabled' => 'boolean',
+            'recommendations_generated_at' => 'immutable_datetime',
             'visibility' => CandidateVisibility::class,
         ];
     }

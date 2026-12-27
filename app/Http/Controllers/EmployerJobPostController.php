@@ -10,6 +10,9 @@ use App\Actions\JobLifecycle;
 use App\Models\Category;
 use App\Models\Job;
 use App\Models\Location;
+use App\Models\Skill;
+use App\Models\User;
+use Illuminate\Support\Facades\Gate;
 use App\Models\Company;
 use App\Services\CompanyRecruitmentQueries;
 use App\Services\RecruitmentCache;
@@ -67,7 +70,7 @@ class EmployerJobPostController extends Controller
         $this->authorize('create', [Job::class, $company]);
 
         return view('employer_job_post.create', [
-            'company' => $company, 'locations' => Location::orderBy('city')->limit(100)->get(),
+            'company' => $company, 'skills' => Skill::orderBy('name')->limit(100)->get(), 'selectedSkills' => [], 'locations' => Location::orderBy('city')->limit(100)->get(),
         ]);
     }
 
@@ -78,9 +81,11 @@ class EmployerJobPostController extends Controller
     {
         $company = $request->selectedCompany();
         DB::transaction(function () use ($request, $company) {
-            $this->authorize('create', [Job::class, $company]);
+            $company = Company::query()->lockForUpdate()->findOrFail($company->id);
+            $actor = User::query()->lockForUpdate()->findOrFail($request->user()->id);
+            Gate::forUser($actor)->authorize('create', [Job::class, $company]);
             $job = $company->jobs()->make();
-            $job->creator()->associate($request->user());
+            $job->creator()->associate($actor);
             $this->saveDetails($job, $request);
             $companyId = (int) $company->id;
             DB::afterCommit(fn () => app(RecruitmentCache::class)->invalidate('company:counts:'.$companyId));
@@ -96,6 +101,8 @@ class EmployerJobPostController extends Controller
 
         return view('employer_job_post.edit', [
             'job' => $employerJobPost,
+            'selectedSkills' => $employerJobPost->skills()->pluck('skills.id')->all(),
+            'skills' => Skill::orderBy('name')->limit(100)->get()->merge($employerJobPost->skills()->get())->unique('id')->sortBy('name'),
             'locations' => Location::orderBy('city')->limit(100)->get()->merge(
                 Location::whereKey($employerJobPost->location_id ?? 0)->get()
             )->unique('id'),
@@ -109,8 +116,10 @@ class EmployerJobPostController extends Controller
     {
         // Re-fetch inside the transaction instead of trusting a stale bound resource.
         DB::transaction(function () use ($request, $employerJobPost) {
-            $job = Job::query()->lockForUpdate()->findOrFail($employerJobPost->id);
-            $this->authorize('update', $job);
+            abort_unless($employerJobPost->company_id && Company::query()->lockForUpdate()->find($employerJobPost->company_id), 403);
+            $job = Job::query()->where('company_id', $employerJobPost->company_id)->lockForUpdate()->findOrFail($employerJobPost->id);
+            $actor = User::query()->lockForUpdate()->findOrFail($request->user()->id);
+            Gate::forUser($actor)->authorize('update', $job);
             $this->saveDetails($job, $request);
         });
 
@@ -193,8 +202,16 @@ class EmployerJobPostController extends Controller
             $job->salary_period = $data['salary_period'];
         }
 
+        foreach (['work_arrangement', 'employment_type'] as $field) {
+            if (array_key_exists($field, $data)) {
+                $job->{$field} = $data[$field];
+            }
+        }
         if (!$job->saveOrFail()) {
             throw new \RuntimeException('Unable to save job.');
+        }
+        if ($request->has('skills_present') || $request->has('skills')) {
+            $job->skills()->sync($data['skills'] ?? []);
         }
     }
 }
