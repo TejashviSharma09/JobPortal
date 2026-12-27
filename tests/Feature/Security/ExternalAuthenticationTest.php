@@ -167,6 +167,40 @@ class ExternalAuthenticationTest extends TestCase
         $this->postJson('/oauth/token', [])->assertNotFound();
     }
 
+    public function test_token_ids_do_not_grant_cross_account_revocation_and_stale_abilities_fail(): void
+    {
+        $user = User::factory()->create();
+        $other = User::factory()->create();
+        $token = $other->createToken('Other', ['profile:read'], now()->addDay());
+        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
+            ->delete(route('security.tokens.destroy', $token->accessToken->id))->assertNotFound();
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $token->accessToken->id]);
+        $this->delete(route('logout'));
+        $other->forceFill(['auth_version' => 3])->save();
+        Auth::forgetGuards();
+        $this->withToken($token->plainTextToken)->getJson('/api/v1/me')->assertUnauthorized();
+    }
+
+    public function test_oauth_rejects_wrong_grants_scopes_and_missing_pkce(): void
+    {
+        $this->enablePartner();
+        $client = app(ClientRepository::class)->createClientCredentialsGrantClient('Machine');
+        $this->postJson('/oauth/token', ['grant_type' => 'password'])->assertStatus(400)
+            ->assertJsonPath('error', 'unsupported_grant_type');
+        $this->postJson('/oauth/token', ['grant_type' => 'client_credentials', 'client_id' => $client->id,
+            'client_secret' => $client->plainSecret, 'scope' => 'partner:jobs:read'])
+            ->assertStatus(400)->assertJsonPath('error', 'invalid_scope');
+        $this->postJson('/oauth/token', ['grant_type' => 'authorization_code', 'client_id' => $client->id])
+            ->assertStatus(400)->assertJsonPath('error', 'invalid_request');
+        $public = app(ClientRepository::class)->createAuthorizationCodeGrantClient('Partner', ['https://partner.example/callback'], false);
+        $this->actingAs(User::factory()->create(), 'web')->withSession(['auth.password_confirmed_at' => time()])
+            ->getJson('/oauth/authorize?'.http_build_query([
+                'client_id' => $public->id, 'redirect_uri' => 'https://partner.example/callback', 'response_type' => 'code',
+                'scope' => 'partner:jobs:read', 'state' => 'state',
+            ]))->assertUnprocessable();
+        $this->assertDatabaseCount('oauth_auth_codes', 0);
+    }
+
     private function enablePartner(): void
     {
         $key = openssl_pkey_new(['private_key_bits' => 2048]);

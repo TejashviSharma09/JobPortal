@@ -19,7 +19,7 @@ final class PartnerConsent
             abort_unless($user->hasVerifiedEmail() && app(SessionSecurity::class)->matches($request, $user), 403);
             if ($request->isMethod('GET')) {
                 $request->session()->forget(['authToken', 'authRequest', 'partner.consent']);
-                $data = $request->validate([
+                $request->validate([
                     'client_id' => ['required', 'uuid'],
                     'response_type' => ['required', 'in:code'],
                     'redirect_uri' => ['required', 'string', 'max:2048'],

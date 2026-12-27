@@ -13,19 +13,39 @@ use Throwable;
 
 final class SocialController
 {
-    public const PROVIDERS = ['google', 'github'];
+    public const PROVIDERS = ['google', 'github', 'facebook', 'linkedin', 'x'];
+
+    public static function driver(string $provider): string
+    {
+        return $provider === 'linkedin' ? 'linkedin-openid' : $provider;
+    }
+
+    public static function label(string $provider): string
+    {
+        return match ($provider) {
+            'github' => 'GitHub', 'linkedin' => 'LinkedIn', 'x' => 'X / Twitter',
+            default => ucfirst($provider),
+        };
+    }
 
     public static function available(string $provider): bool
     {
+        $driver = self::driver($provider);
+
         return in_array($provider, self::PROVIDERS, true)
-            && filled(config("services.$provider.client_id"))
-            && filled(config("services.$provider.client_secret"))
-            && filled(config("services.$provider.redirect"));
+            && filled(config("services.$driver.client_id"))
+            && filled(config("services.$driver.client_secret"))
+            && filled(config("services.$driver.redirect"));
     }
 
     public function login(Request $request, string $provider)
     {
         return $this->start($request, $provider, 'login');
+    }
+
+    public function signup(Request $request, string $provider)
+    {
+        return $this->start($request, $provider, 'signup');
     }
 
     public function link(Request $request, string $provider)
@@ -36,7 +56,7 @@ final class SocialController
     private function start(Request $request, string $provider, string $purpose)
     {
         abort_unless(self::available($provider), 404);
-        $request->session()->forget(['state', 'social.intent', SessionSecurity::PENDING]);
+        $request->session()->forget(['state', 'code_verifier', 'social.intent', 'social.signup', SessionSecurity::PENDING]);
         $request->session()->put('social.intent', [
             'provider' => $provider,
             'purpose' => $purpose,
@@ -46,7 +66,7 @@ final class SocialController
         ]);
 
         // Socialite's stateful redirect stores a random state in the session.
-        return Socialite::driver($provider)->redirect();
+        return Socialite::driver(self::driver($provider))->redirect();
     }
 
     public function callback(Request $request, string $provider, SessionSecurity $security)
@@ -58,7 +78,7 @@ final class SocialController
         $link = is_array($intent) && ($intent['purpose'] ?? null) === 'link';
         $valid = is_array($intent) && ($intent['provider'] ?? null) === $provider
             && ($intent['expires_at'] ?? 0) > now()->timestamp
-            && in_array($intent['purpose'] ?? null, ['link', 'login'], true)
+            && in_array($intent['purpose'] ?? null, ['link', 'login', 'signup'], true)
             && is_string($state) && $state !== '' && is_string($returnedState)
             && hash_equals($state, $returnedState)
             && !$request->query('error') && is_string($request->query('code'))
@@ -66,7 +86,7 @@ final class SocialController
 
         if (!$valid || ($link && !$this->canLink($request, $intent, $security))
             || (!$link && SessionSecurity::guard()->check())) {
-            $request->session()->forget('state');
+            $request->session()->forget(['state', 'code_verifier']);
 
             return $this->failed($link);
         }
@@ -74,15 +94,15 @@ final class SocialController
         try {
             // Never call stateless(). Providers obtain the authenticated
             // subject from their own API; callback email is never an identity.
-            $identity = Socialite::driver($provider)->user();
+            $identity = Socialite::driver(self::driver($provider))->user();
             $id = $identity->getId();
         } catch (Throwable) {
             // Do not log provider exceptions containing codes/tokens.
-            $request->session()->forget('state');
+            $request->session()->forget(['state', 'code_verifier']);
 
             return $this->failed($link);
         }
-        $request->session()->forget('state');
+        $request->session()->forget(['state', 'code_verifier']);
         if ((!is_string($id) && !is_int($id)) || (string) $id === '' || strlen((string) $id) > 512) {
             return $this->failed($link);
         }
@@ -121,8 +141,22 @@ final class SocialController
         }
 
         $account = SocialAccount::query()->where('provider', $provider)->where('provider_user_id', $subject)->first();
-        // No automatic account creation or email-based linking. The user
-        // must first sign in normally and prove ownership of both accounts.
+        if ($intent['purpose'] === 'signup') {
+            // An existing provider identity belongs to the original account.
+            // Never create another account or match a provider email.
+            if ($account) {
+                return $this->failed(false);
+            }
+            $request->session()->regenerate(true);
+            $request->session()->put('social.signup', [
+                'provider' => $provider,
+                'subject' => $subject,
+                'expires_at' => now()->addMinutes(15)->timestamp,
+            ]);
+
+            return redirect()->route('social.signup.email');
+        }
+        // Unknown sign-in identities must explicitly sign up or link.
         if (!$account) {
             return $this->failed(false);
         }

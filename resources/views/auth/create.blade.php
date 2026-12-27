@@ -41,7 +41,7 @@
             @if (\App\Http\Controllers\Auth\SocialController::available($provider))
                 <form method="POST" action="{{ route('social.login', $provider) }}" class="mt-3">
                     @csrf
-                    <x-button class="w-full">{{ __('Sign in with :provider', ['provider' => ucfirst($provider)]) }}</x-button>
+                    <x-button class="w-full">{{ __('Sign in with :provider', ['provider' => \App\Http\Controllers\Auth\SocialController::label($provider)]) }}</x-button>
                 </form>
             @endif
         @endforeach

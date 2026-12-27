@@ -34,7 +34,9 @@ final class VerifyPartnerToken
         if (!$token || !DB::table('oauth_clients')->where('id', $token->client_id)->where('revoked', false)->exists()) {
             throw new UnauthorizedHttpException('Bearer');
         }
-        abort_unless(in_array($scope, $verified->getAttribute('oauth_scopes', []), true), 403);
+        $storedScopes = json_decode($token->scopes ?? '[]', true);
+        abort_unless(is_array($storedScopes) && in_array($scope, $storedScopes, true)
+            && in_array($scope, $verified->getAttribute('oauth_scopes', []), true), 403);
 
         if ($kind === 'user') {
             abort_unless($token->user_id !== null && (string) $token->user_id === (string) $verified->getAttribute('oauth_user_id'), 403);

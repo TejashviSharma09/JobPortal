@@ -50,9 +50,19 @@ class AppServiceProvider extends ServiceProvider
         Passport::authorizationView('oauth.authorize');
 
         RateLimiter::for('partner-token', fn (Request $request) => Limit::perMinute(30)->by('partner:'.$request->ip()));
+        RateLimiter::for('social-email', fn (Request $request) => [
+            Limit::perMinute(5)->by('social-email:ip:'.$request->ip()),
+            Limit::perHour(3)->by('social-email:address:'.hash('sha256', is_string($request->input('email')) ? Str::lower(trim($request->input('email'))) : 'invalid')),
+        ]);
         RateLimiter::for('social', fn (Request $request) => Limit::perMinute(20)->by('social:'.$request->ip()));
-        RateLimiter::for('private-api', fn (Request $request) =>
-            Limit::perMinute(60)->by('private-api:'.($request->user()?->id ?? $request->ip())));
+        RateLimiter::for('private-api', fn (Request $request) => [
+            Limit::perMinute(120)->by('private-api:ip:'.$request->ip()),
+            Limit::perMinute(60)->by('private-api:account:'.($request->user()?->id ?? $request->ip())),
+        ]);
+        RateLimiter::for('api-write', fn (Request $request) => [
+            Limit::perMinute(60)->by('api-write:ip:'.$request->ip()),
+            Limit::perMinute(20)->by('api-write:user:'.$request->user()->id),
+        ]);
 
         // Fail fast on accidental N1 queries in development and tests.
         Model::preventLazyLoading($this->app->environment(['local', 'testing']));

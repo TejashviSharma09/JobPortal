@@ -16,6 +16,8 @@ Route::prefix('v1')->name('api.v1.')->middleware('throttle:public-api')->group(f
 Route::prefix('v1')->name('api.v1.')->middleware(['auth:sanctum', 'throttle:private-api'])->group(function () {
     Route::get('me', [AccountController::class, 'show'])->middleware(EnsureSanctumAccount::class.':profile:read')->name('me');
     Route::get('me/saved-jobs', [AccountController::class, 'savedJobs'])->middleware(EnsureSanctumAccount::class.':saved-jobs:read')->name('me.saved-jobs');
+    Route::post('me/saved-jobs', [AccountController::class, 'saveJob'])
+        ->middleware([EnsureSanctumAccount::class.':saved-jobs:read', 'throttle:api-write'])->name('me.saved-jobs.store');
     Route::post('session/check', [AccountController::class, 'checkSession'])->middleware(EnsureSanctumAccount::class.':profile:read')->name('session.check');
 });
 Route::prefix('v1/partner')->name('api.v1.partner.')->middleware([EnsurePartnerOAuthEnabled::class, 'throttle:partner-token'])->group(function () {

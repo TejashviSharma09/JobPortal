@@ -22,6 +22,15 @@
             </div>
             <x-button class="w-full">{{ __('Register') }}</x-button>
         </form>
+        @error('social') <p class="text-red-600">{{ $message }}</p> @enderror
+        @foreach (\App\Http\Controllers\Auth\SocialController::PROVIDERS as $provider)
+            @if (\App\Http\Controllers\Auth\SocialController::available($provider))
+                <form method="POST" action="{{ route('social.signup.start', $provider) }}" class="mt-3">
+                    @csrf
+                    <x-button class="w-full">{{ __('Sign up with :provider', ['provider' => \App\Http\Controllers\Auth\SocialController::label($provider)]) }}</x-button>
+                </form>
+            @endif
+        @endforeach
         <p class="mt-5 text-sm">{{ __('Already registered?') }} <a class="text-indigo-600 underline" href="{{ route('auth.create') }}">{{ __('Sign in') }}</a></p>
     </x-card>
 </x-layout>

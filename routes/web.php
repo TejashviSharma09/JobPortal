@@ -9,6 +9,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\Auth\IntegrationController;
 use App\Http\Controllers\Auth\PersonalTokenController;
 use App\Http\Controllers\Auth\SocialController;
+use App\Http\Controllers\Auth\SocialSignupController;
 use App\Http\Controllers\AccountSecurityController;
 use App\Http\Controllers\ConfirmPasswordController;
 use App\Http\Controllers\TwoFactorChallengeController;
@@ -45,7 +46,7 @@ Route::post('preferences/locale', [\App\Http\Controllers\LocaleController::class
     ->middleware(['auth.session', 'throttle:20,1'])->name('locale.update');
 
 Route::get('social/{provider}/callback', [SocialController::class, 'callback'])
-    ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->name('social.callback');
+    ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->block(30, 10)->name('social.callback');
 
 Route::middleware("guest")->group(function() {
     Route::get("login", fn() => to_route("auth.create"))->name("login"); 
@@ -58,7 +59,17 @@ Route::middleware("guest")->group(function() {
         ->middleware('throttle:login')
         ->name('auth.store');
     Route::post('social/{provider}/login', [SocialController::class, 'login'])
-        ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->name('social.login');
+        ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->block(30, 10)->name('social.login');
+    Route::post('social/{provider}/signup', [SocialController::class, 'signup'])
+        ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->block(30, 10)->name('social.signup.start');
+    Route::get('social/signup/email', [SocialSignupController::class, 'email'])->name('social.signup.email');
+    Route::post('social/signup/email', [SocialSignupController::class, 'send'])
+        ->middleware('throttle:social-email')->block(30, 10)->name('social.signup.send');
+    Route::get('social/signup/verify/{challenge}', [SocialSignupController::class, 'verify'])
+        ->middleware(['signed', 'throttle:social'])->block(30, 10)->name('social.signup.verify');
+    Route::get('social/signup/finish', [SocialSignupController::class, 'finish'])->name('social.signup.finish');
+    Route::post('social/signup/finish', [SocialSignupController::class, 'store'])
+        ->middleware('throttle:registration')->block(30, 10)->name('social.signup.store');
 
     Route::get('two-factor-challenge', [TwoFactorChallengeController::class, 'create'])
         ->name('two-factor.challenge');
@@ -92,7 +103,7 @@ Route::middleware(["auth", "auth.session"])->group(function() {
             Route::middleware('throttle:account-security')->group(function () {
                 Route::post('tokens', [PersonalTokenController::class, 'store'])->name('tokens.store');
                 Route::delete('tokens/{token}', [PersonalTokenController::class, 'destroy'])->whereNumber('token')->name('tokens.destroy');
-                Route::post('social/{provider}/link', [SocialController::class, 'link'])->whereIn('provider', SocialController::PROVIDERS)->name('social.link');
+                Route::post('social/{provider}/link', [SocialController::class, 'link'])->whereIn('provider', SocialController::PROVIDERS)->block(30, 10)->name('social.link');
                 Route::delete('social/{provider}', [SocialController::class, 'unlink'])->whereIn('provider', SocialController::PROVIDERS)->name('social.unlink');
                 Route::delete('partner/{client}', [IntegrationController::class, 'revokePartner'])->whereUuid('client')->name('partner.revoke');
             });

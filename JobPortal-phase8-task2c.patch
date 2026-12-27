@@ -1,0 +1,1268 @@
+diff --git a/.env.example b/.env.example
+index 9c1968a..792505a 100644
+--- a/.env.example
++++ b/.env.example
+@@ -135,3 +135,14 @@ GITHUB_CLIENT_SECRET=
+ 
+ # Optional isolated Passport partner API. Generate and protect RSA keys first.
+ PARTNER_OAUTH_ENABLED=false
++
++# Social signup requires local email proof. Configure exact OAuth callback URLs.
++FACEBOOK_CLIENT_ID=
++FACEBOOK_CLIENT_SECRET=
++# FACEBOOK_REDIRECT_URI=https://jobportal.example/social/facebook/callback
++LINKEDIN_CLIENT_ID=
++LINKEDIN_CLIENT_SECRET=
++# LINKEDIN_REDIRECT_URI=https://jobportal.example/social/linkedin/callback
++X_CLIENT_ID=
++X_CLIENT_SECRET=
++# X_REDIRECT_URI=https://jobportal.example/social/x/callback
+diff --git a/app/Exceptions/ApiExceptionResponse.php b/app/Exceptions/ApiExceptionResponse.php
+index 7c0ba63..351408f 100644
+--- a/app/Exceptions/ApiExceptionResponse.php
++++ b/app/Exceptions/ApiExceptionResponse.php
+@@ -24,7 +24,7 @@ public static function render(Throwable $exception, Request $request): ?JsonResp
+                 'code' => 'validation_failed',
+                 'message' => 'The given data was invalid.',
+                 'details' => $exception->errors(),
+-            ]], $exception->status);
++            ]], $exception->status)->header('Cache-Control', 'no-store');
+         }
+ 
+         $status = match (true) {
+@@ -40,6 +40,7 @@ public static function render(Throwable $exception, Request $request): ?JsonResp
+             404 => 'not_found',
+             405 => 'method_not_allowed',
+             409 => 'conflict',
++            419 => 'csrf_token_mismatch',
+             422 => 'unprocessable_entity',
+             429 => 'too_many_requests',
+             default => $status >= 500 ? 'server_error' : 'http_error',
+@@ -56,6 +57,6 @@ public static function render(Throwable $exception, Request $request): ?JsonResp
+             'code' => $code,
+             'message' => Response::$statusTexts[$status] ?? 'Request failed',
+             'details' => (object) [],
+-        ]], $status, $headers);
++        ]], $status, $headers)->header('Cache-Control', 'no-store');
+     }
+ }
+diff --git a/app/Http/Controllers/Api/V1/AccountController.php b/app/Http/Controllers/Api/V1/AccountController.php
+index ecf85bb..fbb495b 100644
+--- a/app/Http/Controllers/Api/V1/AccountController.php
++++ b/app/Http/Controllers/Api/V1/AccountController.php
+@@ -3,6 +3,7 @@
+ namespace App\Http\Controllers\Api\V1;
+ 
+ use App\Models\Job;
++use App\Services\Api\SaveJobIdempotently;
+ use Illuminate\Http\Request;
+ use Laravel\Sanctum\TransientToken;
+ 
+@@ -27,11 +28,19 @@ public function savedJobs(Request $request)
+             ->orderByDesc('job_listings.id')->paginate(15, ['id', 'title']);
+ 
+         return response()->json([
+-            'data' => $jobs->items(),
++            'data' => $jobs->getCollection()->map(fn (Job $job) => ['id' => $job->id, 'title' => $job->title])->values(),
+             'meta' => ['current_page' => $jobs->currentPage(), 'last_page' => $jobs->lastPage(), 'total' => $jobs->total()],
+         ])->header('Cache-Control', 'no-store');
+     }
+ 
++    public function saveJob(Request $request, SaveJobIdempotently $action)
++    {
++        abort_unless($request->user()->currentAccessToken() instanceof TransientToken, 403);
++        $data = $request->validate(['job_id' => ['required', 'integer', 'min:1', 'max:'.PHP_INT_MAX]]);
++
++        return $action->execute($request, (int) $data['job_id']);
++    }
++
+     // Harmless same-origin SPA demonstration of a CSRF-protected POST.
+     public function checkSession(Request $request)
+     {
+diff --git a/app/Http/Controllers/Auth/SocialController.php b/app/Http/Controllers/Auth/SocialController.php
+index 3e15a50..88d9e7a 100644
+--- a/app/Http/Controllers/Auth/SocialController.php
++++ b/app/Http/Controllers/Auth/SocialController.php
+@@ -13,14 +13,29 @@
+ 
+ final class SocialController
+ {
+-    public const PROVIDERS = ['google', 'github'];
++    public const PROVIDERS = ['google', 'github', 'facebook', 'linkedin', 'x'];
++
++    public static function driver(string $provider): string
++    {
++        return $provider === 'linkedin' ? 'linkedin-openid' : $provider;
++    }
++
++    public static function label(string $provider): string
++    {
++        return match ($provider) {
++            'github' => 'GitHub', 'linkedin' => 'LinkedIn', 'x' => 'X / Twitter',
++            default => ucfirst($provider),
++        };
++    }
+ 
+     public static function available(string $provider): bool
+     {
++        $driver = self::driver($provider);
++
+         return in_array($provider, self::PROVIDERS, true)
+-            && filled(config("services.$provider.client_id"))
+-            && filled(config("services.$provider.client_secret"))
+-            && filled(config("services.$provider.redirect"));
++            && filled(config("services.$driver.client_id"))
++            && filled(config("services.$driver.client_secret"))
++            && filled(config("services.$driver.redirect"));
+     }
+ 
+     public function login(Request $request, string $provider)
+@@ -28,6 +43,11 @@ public function login(Request $request, string $provider)
+         return $this->start($request, $provider, 'login');
+     }
+ 
++    public function signup(Request $request, string $provider)
++    {
++        return $this->start($request, $provider, 'signup');
++    }
++
+     public function link(Request $request, string $provider)
+     {
+         return $this->start($request, $provider, 'link');
+@@ -36,7 +56,7 @@ public function link(Request $request, string $provider)
+     private function start(Request $request, string $provider, string $purpose)
+     {
+         abort_unless(self::available($provider), 404);
+-        $request->session()->forget(['state', 'social.intent', SessionSecurity::PENDING]);
++        $request->session()->forget(['state', 'code_verifier', 'social.intent', 'social.signup', SessionSecurity::PENDING]);
+         $request->session()->put('social.intent', [
+             'provider' => $provider,
+             'purpose' => $purpose,
+@@ -46,7 +66,7 @@ private function start(Request $request, string $provider, string $purpose)
+         ]);
+ 
+         // Socialite's stateful redirect stores a random state in the session.
+-        return Socialite::driver($provider)->redirect();
++        return Socialite::driver(self::driver($provider))->redirect();
+     }
+ 
+     public function callback(Request $request, string $provider, SessionSecurity $security)
+@@ -58,7 +78,7 @@ public function callback(Request $request, string $provider, SessionSecurity $se
+         $link = is_array($intent) && ($intent['purpose'] ?? null) === 'link';
+         $valid = is_array($intent) && ($intent['provider'] ?? null) === $provider
+             && ($intent['expires_at'] ?? 0) > now()->timestamp
+-            && in_array($intent['purpose'] ?? null, ['link', 'login'], true)
++            && in_array($intent['purpose'] ?? null, ['link', 'login', 'signup'], true)
+             && is_string($state) && $state !== '' && is_string($returnedState)
+             && hash_equals($state, $returnedState)
+             && !$request->query('error') && is_string($request->query('code'))
+@@ -66,7 +86,7 @@ public function callback(Request $request, string $provider, SessionSecurity $se
+ 
+         if (!$valid || ($link && !$this->canLink($request, $intent, $security))
+             || (!$link && SessionSecurity::guard()->check())) {
+-            $request->session()->forget('state');
++            $request->session()->forget(['state', 'code_verifier']);
+ 
+             return $this->failed($link);
+         }
+@@ -74,15 +94,15 @@ public function callback(Request $request, string $provider, SessionSecurity $se
+         try {
+             // Never call stateless(). Providers obtain the authenticated
+             // subject from their own API; callback email is never an identity.
+-            $identity = Socialite::driver($provider)->user();
++            $identity = Socialite::driver(self::driver($provider))->user();
+             $id = $identity->getId();
+         } catch (Throwable) {
+             // Do not log provider exceptions containing codes/tokens.
+-            $request->session()->forget('state');
++            $request->session()->forget(['state', 'code_verifier']);
+ 
+             return $this->failed($link);
+         }
+-        $request->session()->forget('state');
++        $request->session()->forget(['state', 'code_verifier']);
+         if ((!is_string($id) && !is_int($id)) || (string) $id === '' || strlen((string) $id) > 512) {
+             return $this->failed($link);
+         }
+@@ -121,8 +141,22 @@ public function callback(Request $request, string $provider, SessionSecurity $se
+         }
+ 
+         $account = SocialAccount::query()->where('provider', $provider)->where('provider_user_id', $subject)->first();
+-        // No automatic account creation or email-based linking. The user
+-        // must first sign in normally and prove ownership of both accounts.
++        if ($intent['purpose'] === 'signup') {
++            // An existing provider identity belongs to the original account.
++            // Never create another account or match a provider email.
++            if ($account) {
++                return $this->failed(false);
++            }
++            $request->session()->regenerate(true);
++            $request->session()->put('social.signup', [
++                'provider' => $provider,
++                'subject' => $subject,
++                'expires_at' => now()->addMinutes(15)->timestamp,
++            ]);
++
++            return redirect()->route('social.signup.email');
++        }
++        // Unknown sign-in identities must explicitly sign up or link.
+         if (!$account) {
+             return $this->failed(false);
+         }
+diff --git a/app/Http/Controllers/Auth/SocialSignupController.php b/app/Http/Controllers/Auth/SocialSignupController.php
+new file mode 100644
+index 0000000..6caea2b
+--- /dev/null
++++ b/app/Http/Controllers/Auth/SocialSignupController.php
+@@ -0,0 +1,129 @@
++<?php
++
++namespace App\Http\Controllers\Auth;
++
++use App\Http\Requests\RegisterRequest;
++use App\Models\SocialAccount;
++use App\Models\User;
++use App\Services\Auth\SessionSecurity;
++use Illuminate\Database\UniqueConstraintViolationException;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Hash;
++use Illuminate\Support\Facades\Mail;
++use Illuminate\Support\Facades\Password;
++use Illuminate\Support\Facades\URL;
++use Illuminate\Support\Str;
++use Illuminate\Validation\ValidationException;
++use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
++
++final class SocialSignupController
++{
++    private function pending(Request $request): array
++    {
++        $pending = $request->session()->get('social.signup');
++        abort_unless(is_array($pending) && ($pending['expires_at'] ?? 0) > now()->timestamp
++            && SocialController::available($pending['provider'] ?? ''), 403);
++
++        return $pending;
++    }
++
++    public function email(Request $request)
++    {
++        $pending = $this->pending($request);
++
++        return view('auth.social-signup-email', ['provider' => SocialController::label($pending['provider'])]);
++    }
++
++    public function send(Request $request)
++    {
++        $pending = $this->pending($request);
++        $data = $request->validate(['email' => ['required', 'string', 'email', 'max:255']]);
++        $email = Str::lower(trim($data['email']));
++        // No linking to a local user, even when the provider supplies this email.
++        if (User::whereRaw('LOWER(email) = ?', [$email])->exists()) {
++            throw ValidationException::withMessages(['email' => __('Use a new email, or sign in to link an existing account.')]);
++        }
++        $challenge = Str::random(64);
++        $pending['email'] = $email;
++        $pending['challenge'] = hash('sha256', $challenge);
++        unset($pending['verified_at']);
++        $request->session()->put('social.signup', $pending);
++
++        // Signed AND session-bound. A link opened in another browser cannot
++        // validate an attacker-controlled OAuth signup. No account exists yet.
++        $url = URL::temporarySignedRoute('social.signup.verify', now()->addMinutes(10), ['challenge' => $challenge]);
++        try {
++            Mail::raw(__('Open this link in the same browser to verify your JobPortal signup email: :url', ['url' => $url]),
++                fn ($message) => $message->to($email)->subject(__('Verify your JobPortal signup')));
++        } catch (TransportExceptionInterface) {
++            $request->session()->forget('social.signup.challenge');
++
++            return back()->withErrors(['email' => __('The verification email could not be sent. Please try again later.')]);
++        }
++
++        return back()->with('success', __('Check your email in this browser to continue.'));
++    }
++
++    public function verify(Request $request, string $challenge)
++    {
++        $pending = $this->pending($request);
++        abort_unless(isset($pending['challenge'], $pending['email'])
++            && hash_equals($pending['challenge'], hash('sha256', $challenge)), 403);
++        unset($pending['challenge']);
++        $pending['verified_at'] = now()->timestamp;
++        $request->session()->put('social.signup', $pending);
++
++        return redirect()->route('social.signup.finish');
++    }
++
++    public function finish(Request $request)
++    {
++        $pending = $this->pending($request);
++        abort_unless(isset($pending['verified_at'], $pending['email']), 403);
++
++        return view('auth.social-signup-finish', ['email' => $pending['email']]);
++    }
++
++    public function store(RegisterRequest $request, SessionSecurity $security)
++    {
++        $pending = $this->pending($request);
++        abort_unless(isset($pending['verified_at'], $pending['email'])
++            && hash_equals($pending['email'], $request->validated('email')), 403);
++
++        try {
++            $user = DB::transaction(function () use ($request, $pending) {
++                if (User::whereRaw('LOWER(email) = ?', [$pending['email']])->exists()) {
++                    throw ValidationException::withMessages(['email' => __('Use a new email, or sign in to link an existing account.')]);
++                }
++                $user = User::create([
++                    'name' => $request->validated('name'),
++                    'email' => $pending['email'],
++                    'password' => Hash::make($request->validated('password')),
++                ]);
++                $locale = $request->session()->get('locale');
++                $timezone = $request->session()->get('display_timezone');
++                $user->forceFill([
++                    'locale' => \App\Services\Localization::validLocale($locale) ? $locale : null,
++                    'timezone' => \App\Services\Localization::validTimezone($timezone) ? $timezone : null,
++                ]);
++                $user->markEmailAsVerified();
++                $account = new SocialAccount;
++                $account->forceFill(['user_id' => $user->id, 'provider' => $pending['provider'],
++                    'provider_user_id' => $pending['subject']])->saveOrFail();
++                Password::broker()->deleteToken($user);
++
++                return $user;
++            });
++        } catch (UniqueConstraintViolationException) {
++            $request->session()->forget('social.signup');
++
++            return redirect()->route('register')->withErrors(['social' => __('Account already exists. Sign in to link your account.')]);
++        }
++
++        $security->login($request, $user);
++        event(new \Illuminate\Auth\Events\Registered($user));
++
++        return redirect()->route('jobs.index');
++    }
++}
+diff --git a/app/Http/Middleware/PartnerConsent.php b/app/Http/Middleware/PartnerConsent.php
+index fcaf332..b3bfe00 100644
+--- a/app/Http/Middleware/PartnerConsent.php
++++ b/app/Http/Middleware/PartnerConsent.php
+@@ -19,7 +19,7 @@ public function handle(Request $request, Closure $next): Response
+             abort_unless($user->hasVerifiedEmail() && app(SessionSecurity::class)->matches($request, $user), 403);
+             if ($request->isMethod('GET')) {
+                 $request->session()->forget(['authToken', 'authRequest', 'partner.consent']);
+-                $data = $request->validate([
++                $request->validate([
+                     'client_id' => ['required', 'uuid'],
+                     'response_type' => ['required', 'in:code'],
+                     'redirect_uri' => ['required', 'string', 'max:2048'],
+diff --git a/app/Http/Middleware/VerifyPartnerToken.php b/app/Http/Middleware/VerifyPartnerToken.php
+index 110c431..dcdd1af 100644
+--- a/app/Http/Middleware/VerifyPartnerToken.php
++++ b/app/Http/Middleware/VerifyPartnerToken.php
+@@ -34,7 +34,9 @@ public function handle(Request $request, Closure $next, string $kind, string $sc
+         if (!$token || !DB::table('oauth_clients')->where('id', $token->client_id)->where('revoked', false)->exists()) {
+             throw new UnauthorizedHttpException('Bearer');
+         }
+-        abort_unless(in_array($scope, $verified->getAttribute('oauth_scopes', []), true), 403);
++        $storedScopes = json_decode($token->scopes ?? '[]', true);
++        abort_unless(is_array($storedScopes) && in_array($scope, $storedScopes, true)
++            && in_array($scope, $verified->getAttribute('oauth_scopes', []), true), 403);
+ 
+         if ($kind === 'user') {
+             abort_unless($token->user_id !== null && (string) $token->user_id === (string) $verified->getAttribute('oauth_user_id'), 403);
+diff --git a/app/Providers/AppServiceProvider.php b/app/Providers/AppServiceProvider.php
+index d5dabf6..0120b50 100644
+--- a/app/Providers/AppServiceProvider.php
++++ b/app/Providers/AppServiceProvider.php
+@@ -50,9 +50,19 @@ public function boot(): void
+         Passport::authorizationView('oauth.authorize');
+ 
+         RateLimiter::for('partner-token', fn (Request $request) => Limit::perMinute(30)->by('partner:'.$request->ip()));
++        RateLimiter::for('social-email', fn (Request $request) => [
++            Limit::perMinute(5)->by('social-email:ip:'.$request->ip()),
++            Limit::perHour(3)->by('social-email:address:'.hash('sha256', is_string($request->input('email')) ? Str::lower(trim($request->input('email'))) : 'invalid')),
++        ]);
+         RateLimiter::for('social', fn (Request $request) => Limit::perMinute(20)->by('social:'.$request->ip()));
+-        RateLimiter::for('private-api', fn (Request $request) =>
+-            Limit::perMinute(60)->by('private-api:'.($request->user()?->id ?? $request->ip())));
++        RateLimiter::for('private-api', fn (Request $request) => [
++            Limit::perMinute(120)->by('private-api:ip:'.$request->ip()),
++            Limit::perMinute(60)->by('private-api:account:'.($request->user()?->id ?? $request->ip())),
++        ]);
++        RateLimiter::for('api-write', fn (Request $request) => [
++            Limit::perMinute(60)->by('api-write:ip:'.$request->ip()),
++            Limit::perMinute(20)->by('api-write:user:'.$request->user()->id),
++        ]);
+ 
+         // Fail fast on accidental N1 queries in development and tests.
+         Model::preventLazyLoading($this->app->environment(['local', 'testing']));
+diff --git a/app/Services/Api/SaveJobIdempotently.php b/app/Services/Api/SaveJobIdempotently.php
+new file mode 100644
+index 0000000..9f1fbca
+--- /dev/null
++++ b/app/Services/Api/SaveJobIdempotently.php
+@@ -0,0 +1,53 @@
++<?php
++
++namespace App\Services\Api;
++
++use App\Models\Job;
++use App\Models\SavedJob;
++use App\Models\User;
++use App\Services\Auth\SessionSecurity;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Validation\ValidationException;
++
++final class SaveJobIdempotently
++{
++    public function execute(Request $request, int $jobId): JsonResponse
++    {
++        $key = $request->header('Idempotency-Key');
++        if (!is_string($key) || !preg_match('/^[A-Za-z0-9._~-]{16,128}$/D', $key)) {
++            throw ValidationException::withMessages(['Idempotency-Key' => 'Provide a unique 16–128 character idempotency key.']);
++        }
++
++        return DB::transaction(function () use ($request, $jobId, $key) {
++            // Lock the account before checking the ledger and writing the bookmark.
++            // This also serializes with password/MFA/session revocation.
++            $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
++            abort_unless($user->hasVerifiedEmail() && app(SessionSecurity::class)->matches($request, $user), 403);
++
++            // Re-authorize the resource even on replay: a private job must not leak.
++            Job::query()->publiclyVisible()->whereKey($jobId)->lockForUpdate()->firstOrFail();
++            $scope = ['user_id' => $user->id, 'operation' => 'v1.saved-jobs.store', 'key_hash' => hash('sha256', $key)];
++            $fingerprint = hash('sha256', (string) $jobId);
++            $ledger = DB::table('api_idempotency_keys')->where($scope);
++            $entry = $ledger->where('expires_at', '>', now())->first();
++            if ($entry) {
++                abort_unless(hash_equals($entry->request_hash, $fingerprint), 409);
++
++                return response()->json(json_decode($entry->response_body, true, 512, JSON_THROW_ON_ERROR), $entry->response_status)
++                    ->header('Idempotency-Replayed', 'true');
++            }
++
++            DB::table('api_idempotency_keys')->where($scope)->delete();
++            SavedJob::upsert([['user_id' => $user->id, 'job_id' => $jobId]], ['user_id', 'job_id'], ['updated_at']);
++            $body = ['data' => ['job_id' => $jobId, 'saved' => true]];
++            DB::table('api_idempotency_keys')->insert($scope + [
++                'request_hash' => $fingerprint, 'response_status' => 200,
++                'response_body' => json_encode($body, JSON_THROW_ON_ERROR), 'expires_at' => now()->addDay(),
++            ]);
++
++            return response()->json($body)->header('Idempotency-Replayed', 'false');
++        }, 3);
++    }
++}
+diff --git a/app/Services/Auth/SessionSecurity.php b/app/Services/Auth/SessionSecurity.php
+index bf102b9..a841db2 100644
+--- a/app/Services/Auth/SessionSecurity.php
++++ b/app/Services/Auth/SessionSecurity.php
+@@ -24,7 +24,7 @@ public function beginChallenge(Request $request, User $user): void
+             throw new LogicException('A confirmed factor is required.');
+         }
+         $request->session()->regenerate(true);
+-        $request->session()->forget([self::VERSION, self::MFA_USER, self::SETUP, 'auth.password_confirmed_at']);
++        $request->session()->forget([self::VERSION, self::MFA_USER, self::SETUP, 'auth.password_confirmed_at', 'social.intent', 'social.signup', 'state', 'code_verifier']);
+         $request->session()->put(self::PENDING, [
+             'user_id' => (int) $user->id,
+             'version' => (int) $user->auth_version,
+@@ -42,7 +42,7 @@ public static function guard(): SessionGuard
+     public function mark(Request $request, User $user): void
+     {
+         $request->session()->put(self::VERSION, (int) $user->auth_version);
+-        $request->session()->forget([self::PENDING, self::MFA_USER, self::SETUP, 'partner.consent', 'authToken', 'authRequest', 'social.intent', 'state']);
++        $request->session()->forget([self::PENDING, self::MFA_USER, self::SETUP, 'partner.consent', 'authToken', 'authRequest', 'social.intent', 'social.signup', 'state', 'code_verifier']);
+         if ($user->twoFactorEnabled()) {
+             $request->session()->put(self::MFA_USER, (int) $user->id);
+         }
+diff --git a/config/cors.php b/config/cors.php
+index fc46154..66904bd 100644
+--- a/config/cors.php
++++ b/config/cors.php
+@@ -5,8 +5,8 @@
+     'allowed_methods' => ['GET', 'POST', 'DELETE', 'OPTIONS'],
+     'allowed_origins' => array_values(array_filter(array_map('trim', explode(',', env('SPA_ALLOWED_ORIGINS', ''))))),
+     'allowed_origins_patterns' => [],
+-    'allowed_headers' => ['Accept', 'Authorization', 'Content-Type', 'X-XSRF-TOKEN', 'X-CSRF-TOKEN', 'X-Requested-With'],
+-    'exposed_headers' => [],
++    'allowed_headers' => ['Accept', 'Authorization', 'Content-Type', 'X-XSRF-TOKEN', 'X-CSRF-TOKEN', 'X-Requested-With', 'Idempotency-Key'],
++    'exposed_headers' => ['Idempotency-Replayed', 'Retry-After'],
+     'max_age' => 600,
+     'supports_credentials' => true,
+ ];
+diff --git a/config/services.php b/config/services.php
+index 15e2109..ea15baf 100644
+--- a/config/services.php
++++ b/config/services.php
+@@ -32,11 +32,31 @@
+         'client_id' => env('GOOGLE_CLIENT_ID'),
+         'client_secret' => env('GOOGLE_CLIENT_SECRET'),
+         'redirect' => env('GOOGLE_REDIRECT_URI', rtrim(env('APP_URL', 'http://localhost'), '/').'/social/google/callback'),
++        'guzzle' => ['connect_timeout' => 3, 'timeout' => 10, 'allow_redirects' => false],
+     ],
+     'github' => [
+         'client_id' => env('GITHUB_CLIENT_ID'),
+         'client_secret' => env('GITHUB_CLIENT_SECRET'),
+         'redirect' => env('GITHUB_REDIRECT_URI', rtrim(env('APP_URL', 'http://localhost'), '/').'/social/github/callback'),
++        'guzzle' => ['connect_timeout' => 3, 'timeout' => 10, 'allow_redirects' => false],
++    ],
++    'facebook' => [
++        'client_id' => env('FACEBOOK_CLIENT_ID'),
++        'client_secret' => env('FACEBOOK_CLIENT_SECRET'),
++        'redirect' => env('FACEBOOK_REDIRECT_URI', rtrim(env('APP_URL', 'http://localhost'), '/').'/social/facebook/callback'),
++        'guzzle' => ['connect_timeout' => 3, 'timeout' => 10, 'allow_redirects' => false],
++    ],
++    'linkedin-openid' => [
++        'client_id' => env('LINKEDIN_CLIENT_ID'),
++        'client_secret' => env('LINKEDIN_CLIENT_SECRET'),
++        'redirect' => env('LINKEDIN_REDIRECT_URI', rtrim(env('APP_URL', 'http://localhost'), '/').'/social/linkedin/callback'),
++        'guzzle' => ['connect_timeout' => 3, 'timeout' => 10, 'allow_redirects' => false],
++    ],
++    'x' => [
++        'client_id' => env('X_CLIENT_ID'),
++        'client_secret' => env('X_CLIENT_SECRET'),
++        'redirect' => env('X_REDIRECT_URI', rtrim(env('APP_URL', 'http://localhost'), '/').'/social/x/callback'),
++        'guzzle' => ['connect_timeout' => 3, 'timeout' => 10, 'allow_redirects' => false],
+     ],
+     'slack' => [
+         'notifications' => [
+diff --git a/database/migrations/2026_12_27_200000_create_api_idempotency_keys.php b/database/migrations/2026_12_27_200000_create_api_idempotency_keys.php
+new file mode 100644
+index 0000000..ae6880e
+--- /dev/null
++++ b/database/migrations/2026_12_27_200000_create_api_idempotency_keys.php
+@@ -0,0 +1,28 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::create('api_idempotency_keys', function (Blueprint $table) {
++            $table->id();
++            $table->foreignId('user_id')->constrained()->cascadeOnDelete();
++            $table->string('operation', 80);
++            $table->char('key_hash', 64);
++            $table->char('request_hash', 64);
++            $table->unsignedSmallInteger('response_status');
++            $table->json('response_body');
++            $table->timestamp('expires_at')->index();
++            $table->unique(['user_id', 'operation', 'key_hash'], 'api_idempotency_scope_unique');
++        });
++    }
++
++    public function down(): void
++    {
++        Schema::dropIfExists('api_idempotency_keys');
++    }
++};
+diff --git a/docs/phase-8/phase-8-task-2c-api-security-social-signup.md b/docs/phase-8/phase-8-task-2c-api-security-social-signup.md
+new file mode 100644
+index 0000000..57eef90
+--- /dev/null
++++ b/docs/phase-8/phase-8-task-2c-api-security-social-signup.md
+@@ -0,0 +1,81 @@
++# Phase 8 — Task 2C — API security and social signup
++
++Baseline: main fd0bcce (Task 2B). Existing Blade/session auth, MFA, Sanctum and isolated Passport tokens remain separate.
++
++## Social login and signup
++
++| Provider | Socialite driver | Exact callback relative to APP_URL | Configuration |
++|---|---|---|---|
++| Google | google | /social/google/callback | GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI |
++| GitHub | github | /social/github/callback | GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, GITHUB_REDIRECT_URI |
++| Facebook | facebook | /social/facebook/callback | FACEBOOK_CLIENT_ID, FACEBOOK_CLIENT_SECRET, FACEBOOK_REDIRECT_URI |
++| LinkedIn | linkedin-openid | /social/linkedin/callback | LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET, LINKEDIN_REDIRECT_URI |
++| X (Twitter) | x | /social/x/callback | X_CLIENT_ID, X_CLIENT_SECRET, X_REDIRECT_URI |
++
++Register these exact HTTPS callbacks with the respective developer dashboards. LinkedIn requires the Sign In with LinkedIn using OpenID Connect product and scopes; X requires an OAuth 2.0 confidential web app with user authentication enabled and the user-read permissions required by the installed Socialite driver. X uses S256 PKCE. Facebook requires Facebook Login configuration and applicable review/Live mode; Google configure consent and OAuth web client; GitHub register OAuth App. Provider policies, consent, permissions and pricing may vary. A provider appears only when its credentials and redirect are configured. No additional Composer package is required.
++
++- Login: linked provider subject only; local email must be verified; existing MFA runs before full login.
++- Signup: explicit button on Register, OAuth redirect with state and intent, short-lived verified provider subject in the session, then **local email challenge before any account or social link exists**. Enter your own new email, open signed verification link in the same browser, then provide name and local password. Password is necessary for the existing password-confirmation and recovery workflow. Provider email is never trusted as proof or used to auto-link.
++- Email challenge is signed, random, single-use and bound to that browser session. Signup expires in 15 minutes, callback intent in 5 minutes. Sending a fresh email invalidates the previous challenge. Successful signup creates the verified account and link atomically. No user-supplied role, verification flag or membership is accepted.
++- Existing email: sign in normally and link through Security → Account integrations after recent password confirmation. Existing provider subjects cannot register a second account.
++- No provider access/refresh token or raw provider ID is stored; database stores a hash of the stable subject. Do not alter the OAuth application/client identity without planning a migration for its app-scoped subjects.
++- Stateful Socialite callback uses the authenticated userinfo endpoint, not an unvalidated OIDC ID token. X account email may be absent; signup still works. Local email verification prevents enrollment of attacker-controlled providers on an unverified victim email.
++- Configure real MAIL_* settings (and a bounded SMTP timeout), secure HTTPS cookies, a server-side session driver, and shared cache locks for the blocked signup routes. Do not log raw mail bodies, signed URLs, OAuth codes or credentials in production.
++- Instagram: Meta's current Instagram Login API is for business/creator integrations, not general consumer account sign-in. Do not expose an ordinary Instagram login/signup button or repurpose a professional-account API for candidate identity. Consider separately scoped Instagram professional account integration later only if there is an actual Instagram business-management use case.
++
++Provider references:
++- https://laravel.com/docs/12.x/socialite
++- https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/sign-in-with-linkedin-v2
++- https://docs.x.com/fundamentals/authentication/oauth-2-0/user-access-token
++- https://developers.facebook.com/documentation/business-messaging/instagram-messaging/changelog
++
++## API security
++
++### Idempotent first-party bookmark creation
++
++POST /api/v1/me/saved-jobs
++
++Authentication: verified current Sanctum stateful session, including the existing MFA/session version check. CSRF required. Personal tokens remain read-only; Passport partner grants cannot use first-party endpoints.
++
++Headers: Accept: application/json, Content-Type: application/json, X-XSRF-TOKEN (decoded cookie), Idempotency-Key (random 16–128 characters from A-Z, a-z, 0-9, dot, underscore, tilde, hyphen, without spaces).
++
++JSON: {"job_id": 123}
++
++Example from a trusted first-party SPA after login and GET /sanctum/csrf-cookie:
++
++```js
++const key = crypto.randomUUID(); // reuse this exact key for retry of same payload
++const xsrf = decodeURIComponent(document.cookie.split('; ').find(x => x.startsWith('XSRF-TOKEN=')).slice('XSRF-TOKEN='.length));
++const response = await fetch('/api/v1/me/saved-jobs', {
++  method: 'POST', credentials: 'same-origin',
++  headers: {
++    'Accept': 'application/json', 'Content-Type': 'application/json',
++    'X-XSRF-TOKEN': xsrf, 'Idempotency-Key': key
++  },
++  body: JSON.stringify({job_id: 123})
++});
++```
++
++- 200 with data.job_id and data.saved, Idempotency-Replayed=false for first execution, true on replay.
++- Same key with different valid job ID: 409. Invalid key/payload: 422. Missing auth: 401. Forbidden credential type: 403. Missing/private/expired job: 404, even on replay. CSRF failure: 419. Rate limit: 429.
++- Unique key scope = authenticated user + operation + SHA-256 key. Fingerprint covers the normalized validated job ID. User ID is derived only from auth. Account lock coordinates session revocation and duplicate execution; resource lock and DB unique saved-job constraint enforce atomicity. Result ledger commits with mutation, not separately. No failed result recorded.
++- 24-hour replay window; scheduler prunes expired ledger rows. After expiration a retry is new execution; bookmark upsert is still naturally idempotent. Replaying an old successful request after removing a bookmark returns the historical result; use a fresh key to save again. No generic cache-based idempotency middleware or payment-specific semantics yet.
++
++### Additional hardening
++
++- Private API account+IP limits and separate mutation account+IP budget (20/account/minute, 60/IP/minute).
++- CORS only allowlisted origins; idempotency headers explicitly allowed/exposed. Errors are JSON and non-cacheable.
++- Saved job responses explicitly serialize only ID/title. Partner scopes must appear both in verified JWT and active database token, with existing membership check each request.
++- Callback state/PKCE verifier cleanup, bounded Socialite HTTP calls, and session locking. No overlapping authentication guards.
++
++## Run
++
++```sh
++composer install
++php artisan migrate
++php artisan optimize:clear
++php artisan test --filter='SocialSignupTest|ApiHardeningTest|ExternalAuthenticationTest'
++php artisan test
++```
++
++Tests use SQLite, actual local mail array transport, real OAuth JWT token exchange with generated RSA keys, real Socialite authorization redirect construction, and mocked provider callbacks. Real provider app review/credentials, SMTP delivery and production MySQL concurrency must still be checked in staging; the test suite does not prove these external behaviors.
+diff --git a/lang/en.json b/lang/en.json
+index 5785359..e1098a3 100644
+--- a/lang/en.json
++++ b/lang/en.json
+@@ -11,6 +11,7 @@
+     "A shortlisted application requires a scheduled interview.": "A shortlisted application requires a scheduled interview.",
+     "Accept invitation": "Accept invitation",
+     "Accepted": "Accepted",
++    "Account already exists. Sign in to link your account.": "Account already exists. Sign in to link your account.",
+     "Account email": "Account email",
+     "Account integrations": "Account integrations",
+     "Account security": "Account security",
+@@ -88,6 +89,7 @@
+     "Category": "Category",
+     "Change status": "Change status",
+     "Check availability": "Check availability",
++    "Check your email in this browser to continue.": "Check your email in this browser to continue.",
+     "Choose a future start within the next year.": "Choose a future start within the next year.",
+     "Choose a valid report reason.": "Choose a valid report reason.",
+     "Choose at least one filter before saving a search.": "Choose at least one filter before saving a search.",
+@@ -121,6 +123,8 @@
+     "Company verification updated.": "Company verification updated.",
+     "Complete an interview with feedback before extending an offer.": "Complete an interview with feedback before extending an offer.",
+     "Complete interview with feedback": "Complete interview with feedback",
++    "Complete signup with :provider": "Complete signup with :provider",
++    "Complete your account": "Complete your account",
+     "Completed": "Completed",
+     "Confirm password": "Confirm password",
+     "Confirm setup": "Confirm setup",
+@@ -384,6 +388,7 @@
+     "Open interview details": "Open interview details",
+     "Open reports": "Open reports",
+     "Open the verification link sent to": "Open the verification link sent to",
++    "Open this link in the same browser to verify your JobPortal signup email: :url": "Open this link in the same browser to verify your JobPortal signup email: :url",
+     "Opting in shares your name, headline, location, skills, education and work history with active recruiters. Your contact details and saved resumes stay private. Submitted CVs and application records remain available under existing application permissions regardless of this setting.": "Opting in shares your name, headline, location, skills, education and work history with active recruiters. Your contact details and saved resumes stay private. Submitted CVs and application records remain available under existing application permissions regardless of this setting.",
+     "Optional expiry (UTC)": "Optional expiry (UTC)",
+     "Optionally specify both currency and period; otherwise the amount remains legacy/units unspecified.": "Optionally specify both currency and period; otherwise the amount remains legacy/units unspecified.",
+@@ -557,7 +562,9 @@
+     "Select target": "Select target",
+     "Send invitation": "Send invitation",
+     "Send reset link": "Send reset link",
++    "Send verification link": "Send verification link",
+     "Senior": "Senior",
++    "Set a local password for recovery and sensitive account changes.": "Set a local password for recovery and sensitive account changes.",
+     "Set up two-factor authentication": "Set up two-factor authentication",
+     "Shortlisted": "Shortlisted",
+     "Show": "Show",
+@@ -569,6 +576,7 @@
+     "Sign in to your account": "Sign in to your account",
+     "Sign in with :provider": "Sign in with :provider",
+     "Sign out other browsers and devices. This session stays active.": "Sign out other browsers and devices. This session stays active.",
++    "Sign up with :provider": "Sign up with :provider",
+     "Skill name": "Skill name",
+     "Skills": "Skills",
+     "Skills (all selected, up to 10)": "Skills (all selected, up to 10)",
+@@ -651,6 +659,7 @@
+     "Upload PDF": "Upload PDF",
+     "Upload a new CV instead": "Upload a new CV instead",
+     "Upload resume": "Upload resume",
++    "Use a new email, or sign in to link an existing account.": "Use a new email, or sign in to link an existing account.",
+     "Use at least 12 characters (maximum 72 bytes).": "Use at least 12 characters (maximum 72 bytes).",
+     "Use legacy location text": "Use legacy location text",
+     "Use only if the structured salary fields above are blank.": "Use only if the structured salary fields above are blank.",
+@@ -662,8 +671,10 @@
+     "Verified company": "Verified company",
+     "Verify": "Verify",
+     "Verify Email Address": "Verify Email Address",
++    "Verify your JobPortal signup": "Verify your JobPortal signup",
+     "Verify your email": "Verify your email",
+     "Verify your email to apply": "Verify your email to apply",
++    "Verify your own email before creating your account. Open the verification link in this same browser.": "Verify your own email before creating your account. Open the verification link in this same browser.",
+     "View Applications": "View Applications",
+     "View candidate profile": "View candidate profile",
+     "View job": "View job",
+diff --git a/lang/hi.json b/lang/hi.json
+index d4d75f6..81fe8c8 100644
+--- a/lang/hi.json
++++ b/lang/hi.json
+@@ -11,6 +11,7 @@
+     "A shortlisted application requires a scheduled interview.": "शॉर्टलिस्ट किए गए आवेदन के लिए निर्धारित साक्षात्कार चाहिए।",
+     "Accept invitation": "निमंत्रण स्वीकार करें",
+     "Accepted": "स्वीकृत",
++    "Account already exists. Sign in to link your account.": "खाता पहले से मौजूद है। अपना खाता जोड़ने के लिए साइन इन करें।",
+     "Account email": "खाते का ईमेल",
+     "Account integrations": "खाता एकीकरण",
+     "Account security": "खाता सुरक्षा",
+@@ -88,6 +89,7 @@
+     "Category": "श्रेणी",
+     "Change status": "स्थिति बदलें",
+     "Check availability": "उपलब्धता जाँचें",
++    "Check your email in this browser to continue.": "जारी रखने के लिए इसी ब्राउज़र में अपना ईमेल देखें।",
+     "Choose a future start within the next year.": "अगले एक वर्ष के भीतर भविष्य का आरंभ समय चुनें।",
+     "Choose a valid report reason.": "रिपोर्ट का मान्य कारण चुनें।",
+     "Choose at least one filter before saving a search.": "खोज सहेजने से पहले कम से कम एक फ़िल्टर चुनें।",
+@@ -121,6 +123,8 @@
+     "Company verification updated.": "कंपनी सत्यापन अपडेट हुआ।",
+     "Complete an interview with feedback before extending an offer.": "ऑफ़र देने से पहले प्रतिक्रिया सहित साक्षात्कार पूरा करें।",
+     "Complete interview with feedback": "प्रतिक्रिया के साथ साक्षात्कार पूरा करें",
++    "Complete signup with :provider": ":provider के साथ पंजीकरण पूरा करें",
++    "Complete your account": "अपना खाता पूरा करें",
+     "Completed": "पूर्ण",
+     "Confirm password": "पासवर्ड की पुष्टि करें",
+     "Confirm setup": "सेटअप की पुष्टि करें",
+@@ -384,6 +388,7 @@
+     "Open interview details": "साक्षात्कार विवरण खोलें",
+     "Open reports": "खुली रिपोर्ट",
+     "Open the verification link sent to": "इस पते पर भेजा गया सत्यापन लिंक खोलें:",
++    "Open this link in the same browser to verify your JobPortal signup email: :url": "JobPortal पर पंजीकरण का ईमेल सत्यापित करने के लिए इस लिंक को इसी ब्राउज़र में खोलें: :url",
+     "Opting in shares your name, headline, location, skills, education and work history with active recruiters. Your contact details and saved resumes stay private. Submitted CVs and application records remain available under existing application permissions regardless of this setting.": "सहमति देने पर आपका नाम, शीर्षक, स्थान, कौशल, शिक्षा और कार्य इतिहास सक्रिय भर्ती सदस्यों को दिखेंगे। संपर्क विवरण और सहेजे गए रिज़्यूमे निजी रहेंगे। जमा किए गए CV और आवेदन रिकॉर्ड मौजूदा अनुमतियों के अनुसार उपलब्ध रहेंगे।",
+     "Optional expiry (UTC)": "वैकल्पिक समाप्ति (UTC)",
+     "Optionally specify both currency and period; otherwise the amount remains legacy/units unspecified.": "वैकल्पिक रूप से मुद्रा और अवधि दोनों चुनें; नहीं तो राशि की इकाइयाँ अनिर्दिष्ट रहेंगी।",
+@@ -557,7 +562,9 @@
+     "Select target": "लक्ष्य चुनें",
+     "Send invitation": "निमंत्रण भेजें",
+     "Send reset link": "रीसेट लिंक भेजें",
++    "Send verification link": "सत्यापन लिंक भेजें",
+     "Senior": "वरिष्ठ",
++    "Set a local password for recovery and sensitive account changes.": "खाता पुनर्प्राप्ति और संवेदनशील बदलावों के लिए स्थानीय पासवर्ड सेट करें।",
+     "Set up two-factor authentication": "दो-चरणीय प्रमाणीकरण सेट करें",
+     "Shortlisted": "शॉर्टलिस्ट किया गया",
+     "Show": "दिखाएँ",
+@@ -569,6 +576,7 @@
+     "Sign in to your account": "अपने खाते में साइन इन करें",
+     "Sign in with :provider": ":provider से साइन इन करें",
+     "Sign out other browsers and devices. This session stays active.": "अन्य ब्राउज़र और डिवाइस से साइन आउट करें। यह सत्र सक्रिय रहेगा।",
++    "Sign up with :provider": ":provider से पंजीकरण करें",
+     "Skill name": "कौशल का नाम",
+     "Skills": "कौशल",
+     "Skills (all selected, up to 10)": "कौशल (सभी चुने हुए, 10 तक)",
+@@ -651,6 +659,7 @@
+     "Upload PDF": "PDF अपलोड करें",
+     "Upload a new CV instead": "इसके बजाय नया CV अपलोड करें",
+     "Upload resume": "रिज़्यूमे अपलोड करें",
++    "Use a new email, or sign in to link an existing account.": "नया ईमेल इस्तेमाल करें, या मौजूदा खाता जोड़ने के लिए साइन इन करें।",
+     "Use at least 12 characters (maximum 72 bytes).": "कम से कम 12 अक्षर (अधिकतम 72 बाइट) उपयोग करें।",
+     "Use legacy location text": "पुराना स्थान विवरण उपयोग करें",
+     "Use only if the structured salary fields above are blank.": "केवल तभी उपयोग करें जब ऊपर के संरचित वेतन फ़ील्ड खाली हों।",
+@@ -662,8 +671,10 @@
+     "Verified company": "सत्यापित कंपनी",
+     "Verify": "सत्यापित करें",
+     "Verify Email Address": "ईमेल पता सत्यापित करें",
++    "Verify your JobPortal signup": "अपना JobPortal पंजीकरण सत्यापित करें",
+     "Verify your email": "अपना ईमेल सत्यापित करें",
+     "Verify your email to apply": "आवेदन के लिए ईमेल सत्यापित करें",
++    "Verify your own email before creating your account. Open the verification link in this same browser.": "खाता बनाने से पहले अपना ईमेल सत्यापित करें। सत्यापन लिंक इसी ब्राउज़र में खोलें।",
+     "View Applications": "आवेदन देखें",
+     "View candidate profile": "उम्मीदवार प्रोफ़ाइल देखें",
+     "View job": "नौकरी देखें",
+diff --git a/resources/views/auth/create.blade.php b/resources/views/auth/create.blade.php
+index 2a7d4dc..cd6ba91 100644
+--- a/resources/views/auth/create.blade.php
++++ b/resources/views/auth/create.blade.php
+@@ -41,7 +41,7 @@
+             @if (\App\Http\Controllers\Auth\SocialController::available($provider))
+                 <form method="POST" action="{{ route('social.login', $provider) }}" class="mt-3">
+                     @csrf
+-                    <x-button class="w-full">{{ __('Sign in with :provider', ['provider' => ucfirst($provider)]) }}</x-button>
++                    <x-button class="w-full">{{ __('Sign in with :provider', ['provider' => \App\Http\Controllers\Auth\SocialController::label($provider)]) }}</x-button>
+                 </form>
+             @endif
+         @endforeach
+diff --git a/resources/views/auth/register.blade.php b/resources/views/auth/register.blade.php
+index 3a8858f..bad8d7e 100644
+--- a/resources/views/auth/register.blade.php
++++ b/resources/views/auth/register.blade.php
+@@ -22,6 +22,15 @@
+             </div>
+             <x-button class="w-full">{{ __('Register') }}</x-button>
+         </form>
++        @error('social') <p class="text-red-600">{{ $message }}</p> @enderror
++        @foreach (\App\Http\Controllers\Auth\SocialController::PROVIDERS as $provider)
++            @if (\App\Http\Controllers\Auth\SocialController::available($provider))
++                <form method="POST" action="{{ route('social.signup.start', $provider) }}" class="mt-3">
++                    @csrf
++                    <x-button class="w-full">{{ __('Sign up with :provider', ['provider' => \App\Http\Controllers\Auth\SocialController::label($provider)]) }}</x-button>
++                </form>
++            @endif
++        @endforeach
+         <p class="mt-5 text-sm">{{ __('Already registered?') }} <a class="text-indigo-600 underline" href="{{ route('auth.create') }}">{{ __('Sign in') }}</a></p>
+     </x-card>
+ </x-layout>
+\ No newline at end of file
+diff --git a/resources/views/auth/social-signup-email.blade.php b/resources/views/auth/social-signup-email.blade.php
+new file mode 100644
+index 0000000..a22c95f
+--- /dev/null
++++ b/resources/views/auth/social-signup-email.blade.php
+@@ -0,0 +1,14 @@
++<x-layout>
++    <x-card class="space-y-5">
++        <h1 class="text-2xl font-bold">{{ __('Complete signup with :provider', ['provider' => $provider]) }}</h1>
++        <p>{{ __('Verify your own email before creating your account. Open the verification link in this same browser.') }}</p>
++        @if (session('success')) <p class="text-green-700">{{ session('success') }}</p> @endif
++        <form method="POST" action="{{ route('social.signup.send') }}" class="space-y-4">
++            @csrf
++            <x-label for="email" :required="true">{{ __('Email') }}</x-label>
++            <x-text-input name="email" type="email" />
++            <x-button>{{ __('Send verification link') }}</x-button>
++        </form>
++        <a href="{{ route('register') }}">{{ __('Create an account') }}</a>
++    </x-card>
++</x-layout>
+diff --git a/resources/views/auth/social-signup-finish.blade.php b/resources/views/auth/social-signup-finish.blade.php
+new file mode 100644
+index 0000000..62ad669
+--- /dev/null
++++ b/resources/views/auth/social-signup-finish.blade.php
+@@ -0,0 +1,19 @@
++<x-layout>
++    <x-card class="space-y-5">
++        <h1 class="text-2xl font-bold">{{ __('Complete your account') }}</h1>
++        <p>{{ __('Email verified.') }} {{ $email }}</p>
++        <form method="POST" action="{{ route('social.signup.store') }}" class="space-y-5">
++            @csrf
++            <input type="hidden" name="email" value="{{ $email }}">
++            @error('email') <p class="text-red-600">{{ $message }}</p> @enderror
++            <x-label for="name" :required="true">{{ __('Full name') }}</x-label>
++            <x-text-input name="name" />
++            <x-label for="password" :required="true">{{ __('Password') }}</x-label>
++            <x-text-input name="password" type="password" />
++            <p>{{ __('Set a local password for recovery and sensitive account changes.') }}</p>
++            <x-label for="password_confirmation" :required="true">{{ __('Confirm password') }}</x-label>
++            <x-text-input name="password_confirmation" type="password" />
++            <x-button>{{ __('Register') }}</x-button>
++        </form>
++    </x-card>
++</x-layout>
+diff --git a/resources/views/security/integrations.blade.php b/resources/views/security/integrations.blade.php
+index 21449a4..b0ae25b 100644
+--- a/resources/views/security/integrations.blade.php
++++ b/resources/views/security/integrations.blade.php
+@@ -6,7 +6,7 @@
+             <h2 class="font-semibold text-lg">{{ __('Linked accounts') }}</h2>
+             @foreach ($providers as $provider)
+                 <div class="flex items-center justify-between gap-3">
+-                    <span>{{ ucfirst($provider) }}</span>
++                    <span>{{ \App\Http\Controllers\Auth\SocialController::label($provider) }}</span>
+                     @if (in_array($provider, $linked, true))
+                         <form method="POST" action="{{ route('security.social.unlink', $provider) }}">
+                             @csrf
+diff --git a/routes/api.php b/routes/api.php
+index 9b38be3..f1c1e65 100644
+--- a/routes/api.php
++++ b/routes/api.php
+@@ -16,6 +16,8 @@
+ Route::prefix('v1')->name('api.v1.')->middleware(['auth:sanctum', 'throttle:private-api'])->group(function () {
+     Route::get('me', [AccountController::class, 'show'])->middleware(EnsureSanctumAccount::class.':profile:read')->name('me');
+     Route::get('me/saved-jobs', [AccountController::class, 'savedJobs'])->middleware(EnsureSanctumAccount::class.':saved-jobs:read')->name('me.saved-jobs');
++    Route::post('me/saved-jobs', [AccountController::class, 'saveJob'])
++        ->middleware([EnsureSanctumAccount::class.':saved-jobs:read', 'throttle:api-write'])->name('me.saved-jobs.store');
+     Route::post('session/check', [AccountController::class, 'checkSession'])->middleware(EnsureSanctumAccount::class.':profile:read')->name('session.check');
+ });
+ Route::prefix('v1/partner')->name('api.v1.partner.')->middleware([EnsurePartnerOAuthEnabled::class, 'throttle:partner-token'])->group(function () {
+diff --git a/routes/console.php b/routes/console.php
+index 554221b..f8a0276 100644
+--- a/routes/console.php
++++ b/routes/console.php
+@@ -14,6 +14,8 @@
+ Schedule::useCache(config('recruitment.coordination_store'));
+ 
+ if (config('recruitment.scheduler_enabled')) {
++    Schedule::call(fn () => \Illuminate\Support\Facades\DB::table('api_idempotency_keys')->where('expires_at', '<=', now())->delete())
++        ->name('api-idempotency:prune')->hourly()->onOneServer()->withoutOverlapping(10);
+     Schedule::command('search:dispatch-recommendations')->hourly()->onOneServer()->withoutOverlapping(30);
+     Schedule::command('search:dispatch-alerts')->hourly()->onOneServer()->withoutOverlapping(30);
+     Schedule::command('interviews:dispatch-reminders')->everyMinute()->onOneServer()->withoutOverlapping(10);
+diff --git a/routes/web.php b/routes/web.php
+index fc49672..34963c5 100644
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -9,6 +9,7 @@
+ use App\Http\Controllers\Auth\IntegrationController;
+ use App\Http\Controllers\Auth\PersonalTokenController;
+ use App\Http\Controllers\Auth\SocialController;
++use App\Http\Controllers\Auth\SocialSignupController;
+ use App\Http\Controllers\AccountSecurityController;
+ use App\Http\Controllers\ConfirmPasswordController;
+ use App\Http\Controllers\TwoFactorChallengeController;
+@@ -45,7 +46,7 @@
+     ->middleware(['auth.session', 'throttle:20,1'])->name('locale.update');
+ 
+ Route::get('social/{provider}/callback', [SocialController::class, 'callback'])
+-    ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->name('social.callback');
++    ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->block(30, 10)->name('social.callback');
+ 
+ Route::middleware("guest")->group(function() {
+     Route::get("login", fn() => to_route("auth.create"))->name("login"); 
+@@ -58,7 +59,17 @@
+         ->middleware('throttle:login')
+         ->name('auth.store');
+     Route::post('social/{provider}/login', [SocialController::class, 'login'])
+-        ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->name('social.login');
++        ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->block(30, 10)->name('social.login');
++    Route::post('social/{provider}/signup', [SocialController::class, 'signup'])
++        ->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->block(30, 10)->name('social.signup.start');
++    Route::get('social/signup/email', [SocialSignupController::class, 'email'])->name('social.signup.email');
++    Route::post('social/signup/email', [SocialSignupController::class, 'send'])
++        ->middleware('throttle:social-email')->block(30, 10)->name('social.signup.send');
++    Route::get('social/signup/verify/{challenge}', [SocialSignupController::class, 'verify'])
++        ->middleware(['signed', 'throttle:social'])->block(30, 10)->name('social.signup.verify');
++    Route::get('social/signup/finish', [SocialSignupController::class, 'finish'])->name('social.signup.finish');
++    Route::post('social/signup/finish', [SocialSignupController::class, 'store'])
++        ->middleware('throttle:registration')->block(30, 10)->name('social.signup.store');
+ 
+     Route::get('two-factor-challenge', [TwoFactorChallengeController::class, 'create'])
+         ->name('two-factor.challenge');
+@@ -92,7 +103,7 @@
+             Route::middleware('throttle:account-security')->group(function () {
+                 Route::post('tokens', [PersonalTokenController::class, 'store'])->name('tokens.store');
+                 Route::delete('tokens/{token}', [PersonalTokenController::class, 'destroy'])->whereNumber('token')->name('tokens.destroy');
+-                Route::post('social/{provider}/link', [SocialController::class, 'link'])->whereIn('provider', SocialController::PROVIDERS)->name('social.link');
++                Route::post('social/{provider}/link', [SocialController::class, 'link'])->whereIn('provider', SocialController::PROVIDERS)->block(30, 10)->name('social.link');
+                 Route::delete('social/{provider}', [SocialController::class, 'unlink'])->whereIn('provider', SocialController::PROVIDERS)->name('social.unlink');
+                 Route::delete('partner/{client}', [IntegrationController::class, 'revokePartner'])->whereUuid('client')->name('partner.revoke');
+             });
+diff --git a/tests/Feature/Security/ApiHardeningTest.php b/tests/Feature/Security/ApiHardeningTest.php
+new file mode 100644
+index 0000000..9c7a7bb
+--- /dev/null
++++ b/tests/Feature/Security/ApiHardeningTest.php
+@@ -0,0 +1,102 @@
++<?php
++
++namespace Tests\Feature\Security;
++
++use App\Models\Job;
++use App\Models\User;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Support\Facades\Auth;
++use Tests\TestCase;
++
++class ApiHardeningTest extends TestCase
++{
++    use RefreshDatabase;
++
++    private function sessionAs(User $user): static
++    {
++        Auth::shouldUse('web');
++        Auth::forgetGuards();
++
++        return $this->actingAs($user, 'web')->withHeader('Origin', 'http://localhost');
++    }
++
++    public function test_bookmark_idempotency_binds_key_to_account_and_payload(): void
++    {
++        $a = User::factory()->create();
++        $b = User::factory()->create();
++        $job = Job::factory()->create();
++        $second = Job::factory()->create();
++        $url = '/api/v1/me/saved-jobs';
++        $this->sessionAs($a)->postJson($url, ['job_id' => $job->id])->assertUnprocessable();
++        $key = 'test-unique-key-12345';
++        $this->sessionAs($a)->withHeader('Idempotency-Key', $key)
++            ->postJson($url, ['job_id' => $job->id, 'user_id' => $b->id])
++            ->assertOk()->assertHeader('Idempotency-Replayed', 'false')->assertJsonPath('data.job_id', $job->id);
++        $this->sessionAs($a)->postJson($url, ['job_id' => $job->id])
++            ->assertOk()->assertHeader('Idempotency-Replayed', 'true');
++        $this->sessionAs($a)->postJson($url, ['job_id' => $second->id])->assertConflict();
++        $this->assertDatabaseHas('saved_jobs', ['user_id' => $a->id, 'job_id' => $job->id]);
++        $this->assertDatabaseMissing('saved_jobs', ['user_id' => $b->id, 'job_id' => $job->id]);
++        $this->sessionAs($b)->postJson($url, ['job_id' => $second->id])->assertOk()->assertHeader('Idempotency-Replayed', 'false');
++        $this->assertDatabaseCount('saved_jobs', 2);
++        $this->assertDatabaseCount('api_idempotency_keys', 2);
++        $this->assertDatabaseMissing('api_idempotency_keys', ['key_hash' => $key]);
++        $job->delete();
++        $this->sessionAs($a)->postJson($url, ['job_id' => $job->id])->assertNotFound();
++    }
++
++    public function test_mutation_denies_guest_bearer_unverified_and_stale_accounts(): void
++    {
++        $job = Job::factory()->create();
++        $url = '/api/v1/me/saved-jobs';
++        $this->withHeader('Idempotency-Key', 'test-unique-key-12345')->postJson($url, ['job_id' => $job->id])->assertUnauthorized();
++        $user = User::factory()->create();
++        $token = $user->createToken('reader', ['saved-jobs:read'], now()->addDay());
++        Auth::forgetGuards();
++        $this->withToken($token->plainTextToken)->postJson($url, ['job_id' => $job->id])->assertForbidden();
++        $this->flushHeaders()->withHeader('Idempotency-Key', 'test-unique-key-12345');
++        $this->sessionAs(User::factory()->unverified()->create())->postJson($url, ['job_id' => $job->id])->assertForbidden();
++        $user->forceFill(['auth_version' => 1])->save();
++        $this->sessionAs($user)->postJson($url, ['job_id' => $job->id])->assertUnauthorized();
++        $this->assertDatabaseCount('saved_jobs', 0);
++    }
++
++    public function test_mutation_requires_real_csrf_even_with_valid_session_and_key(): void
++    {
++        config(['sanctum.middleware.validate_csrf_token' => StrictMutationCsrf::class]);
++        $user = User::factory()->create();
++        $job = Job::factory()->create();
++        $this->sessionAs($user)->withSession(['_token' => 'test-csrf'])
++            ->withHeader('Idempotency-Key', 'csrf-unique-key-12345')
++            ->postJson('/api/v1/me/saved-jobs', ['job_id' => $job->id])
++            ->assertStatus(419)->assertJsonPath('error.code', 'csrf_token_mismatch');
++        $this->assertDatabaseCount('saved_jobs', 0);
++        $this->sessionAs($user)->withHeader('X-CSRF-TOKEN', 'test-csrf')
++            ->postJson('/api/v1/me/saved-jobs', ['job_id' => $job->id])->assertOk();
++    }
++
++    public function test_api_mutation_rate_limit_and_key_expiry(): void
++    {
++        $user = User::factory()->create();
++        $job = Job::factory()->create();
++        $url = '/api/v1/me/saved-jobs';
++        for ($i = 0; $i < 20; $i++) {
++            $this->sessionAs($user)->withHeader('Idempotency-Key', 'rate-limit-key-12345')
++                ->postJson($url, ['job_id' => $job->id])->assertOk();
++        }
++        $this->sessionAs($user)->postJson($url, ['job_id' => $job->id])->assertTooManyRequests()->assertHeader('Retry-After');
++        $this->travel(25)->hours();
++        $this->sessionAs($user)->postJson($url, ['job_id' => $job->id])->assertOk()->assertHeader('Idempotency-Replayed', 'false');
++        $this->assertDatabaseCount('saved_jobs', 1);
++        $this->assertDatabaseCount('api_idempotency_keys', 1);
++    }
++}
++
++
++class StrictMutationCsrf extends \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken
++{
++    protected function runningUnitTests(): bool
++    {
++        return false;
++    }
++}
+diff --git a/tests/Feature/Security/ExternalAuthenticationTest.php b/tests/Feature/Security/ExternalAuthenticationTest.php
+index 61799ae..ac7a171 100644
+--- a/tests/Feature/Security/ExternalAuthenticationTest.php
++++ b/tests/Feature/Security/ExternalAuthenticationTest.php
+@@ -167,6 +167,40 @@ public function test_partner_api_is_disabled_without_keys_or_configuration(): vo
+         $this->postJson('/oauth/token', [])->assertNotFound();
+     }
+ 
++    public function test_token_ids_do_not_grant_cross_account_revocation_and_stale_abilities_fail(): void
++    {
++        $user = User::factory()->create();
++        $other = User::factory()->create();
++        $token = $other->createToken('Other', ['profile:read'], now()->addDay());
++        $this->actingAs($user, 'web')->withSession(['auth.password_confirmed_at' => time()])
++            ->delete(route('security.tokens.destroy', $token->accessToken->id))->assertNotFound();
++        $this->assertDatabaseHas('personal_access_tokens', ['id' => $token->accessToken->id]);
++        $this->delete(route('logout'));
++        $other->forceFill(['auth_version' => 3])->save();
++        Auth::forgetGuards();
++        $this->withToken($token->plainTextToken)->getJson('/api/v1/me')->assertUnauthorized();
++    }
++
++    public function test_oauth_rejects_wrong_grants_scopes_and_missing_pkce(): void
++    {
++        $this->enablePartner();
++        $client = app(ClientRepository::class)->createClientCredentialsGrantClient('Machine');
++        $this->postJson('/oauth/token', ['grant_type' => 'password'])->assertStatus(400)
++            ->assertJsonPath('error', 'unsupported_grant_type');
++        $this->postJson('/oauth/token', ['grant_type' => 'client_credentials', 'client_id' => $client->id,
++            'client_secret' => $client->plainSecret, 'scope' => 'partner:jobs:read'])
++            ->assertStatus(400)->assertJsonPath('error', 'invalid_scope');
++        $this->postJson('/oauth/token', ['grant_type' => 'authorization_code', 'client_id' => $client->id])
++            ->assertStatus(400)->assertJsonPath('error', 'invalid_request');
++        $public = app(ClientRepository::class)->createAuthorizationCodeGrantClient('Partner', ['https://partner.example/callback'], false);
++        $this->actingAs(User::factory()->create(), 'web')->withSession(['auth.password_confirmed_at' => time()])
++            ->getJson('/oauth/authorize?'.http_build_query([
++                'client_id' => $public->id, 'redirect_uri' => 'https://partner.example/callback', 'response_type' => 'code',
++                'scope' => 'partner:jobs:read', 'state' => 'state',
++            ]))->assertUnprocessable();
++        $this->assertDatabaseCount('oauth_auth_codes', 0);
++    }
++
+     private function enablePartner(): void
+     {
+         $key = openssl_pkey_new(['private_key_bits' => 2048]);
+diff --git a/tests/Feature/Security/SocialSignupTest.php b/tests/Feature/Security/SocialSignupTest.php
+new file mode 100644
+index 0000000..e0de8fa
+--- /dev/null
++++ b/tests/Feature/Security/SocialSignupTest.php
+@@ -0,0 +1,141 @@
++<?php
++
++namespace Tests\Feature\Security;
++
++use App\Models\User;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++use Illuminate\Support\Facades\Mail;
++use Laravel\Socialite\Facades\Socialite;
++use Laravel\Socialite\Two\User as SocialUser;
++use PHPUnit\Framework\Attributes\DataProvider;
++use Tests\TestCase;
++
++class SocialSignupTest extends TestCase
++{
++    use RefreshDatabase;
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++        $this->withoutVite();
++        foreach (['google', 'github', 'facebook', 'linkedin-openid', 'x'] as $driver) {
++            $slug = $driver === 'linkedin-openid' ? 'linkedin' : $driver;
++            config(["services.$driver.client_id" => 'test', "services.$driver.client_secret" => 'test',
++                "services.$driver.redirect" => "http://localhost/social/$slug/callback"]);
++        }
++    }
++
++    public static function providers(): array
++    {
++        return [
++            ['google', 'google'], ['github', 'github'], ['facebook', 'facebook'],
++            ['linkedin', 'linkedin-openid'], ['x', 'x'],
++        ];
++    }
++
++    private function completeCallback(string $slug, string $driver, string $subject = 'subject')
++    {
++        $state = session('state');
++        // Provider email is deliberately absent: signup remains possible.
++        $identity = (new SocialUser)->map(['id' => $subject]);
++        Socialite::shouldReceive('driver')->with($driver)->once()->andReturn(new class($identity) {
++            public function __construct(private SocialUser $identity) {}
++            public function user() { return $this->identity; }
++        });
++
++        return $this->get(route('social.callback', ['provider' => $slug, 'code' => 'code', 'state' => $state]));
++    }
++
++    private function linkFromMail(): string
++    {
++        $message = Mail::getSymfonyTransport()->messages()->last()->getOriginalMessage();
++        preg_match('~https?://\S+~', $message->getTextBody(), $matches);
++
++        return $matches[0];
++    }
++
++    #[DataProvider('providers')]
++    public function test_signup_and_linked_login_with_local_email_proof(string $slug, string $driver): void
++    {
++        $this->get(route('register'))->assertOk()->assertSee(route('social.signup.start', $slug));
++        $response = $this->post(route('social.signup.start', $slug))->assertRedirect();
++        if ($slug === 'x') {
++            $this->assertStringContainsString('code_challenge_method=S256', $response->headers->get('Location'));
++        }
++        $this->completeCallback($slug, $driver)->assertRedirect(route('social.signup.email'));
++        $this->assertDatabaseCount('users', 0);
++        $this->get(route('social.signup.finish'))->assertForbidden();
++        $this->post(route('social.signup.send'), ['email' => 'new@example.com'])->assertRedirect();
++        $link = $this->linkFromMail();
++        $pending = session('social.signup');
++        $this->withSession(['social.signup' => null])->get($link)->assertForbidden();
++        $this->withSession(['social.signup' => $pending])->get($link)->assertRedirect(route('social.signup.finish'));
++        $this->get($link)->assertForbidden();
++        $this->post(route('social.signup.store'), [
++            'name' => 'New Candidate', 'email' => 'attacker@example.com',
++            'password' => 'safe-password-123', 'password_confirmation' => 'safe-password-123',
++        ])->assertForbidden();
++        $this->post(route('social.signup.store'), [
++            'name' => 'New Candidate', 'email' => 'new@example.com', 'password' => 'safe-password-123',
++            'password_confirmation' => 'safe-password-123', 'is_platform_admin' => true, 'role' => 'owner',
++        ])->assertRedirect(route('jobs.index'));
++        $user = User::where('email', 'new@example.com')->sole();
++        $this->assertTrue($user->hasVerifiedEmail());
++        $this->assertFalse($user->is_platform_admin);
++        $this->assertDatabaseCount('company_memberships', 0);
++        $this->assertDatabaseHas('social_accounts', ['user_id' => $user->id,
++            'provider' => $slug, 'provider_user_id' => hash('sha256', 'subject')]);
++        $this->assertAuthenticatedAs($user);
++        $this->delete(route('logout'))->assertRedirect();
++        // A verified and linked identity can now sign in without local password.
++        $this->withSession(['social.intent' => ['provider' => $slug, 'purpose' => 'login',
++            'expires_at' => now()->addMinute()->timestamp], 'state' => 'second-state']);
++        $this->completeCallback($slug, $driver)->assertRedirect();
++        $this->assertAuthenticatedAs($user);
++    }
++
++    public function test_signup_rejects_existing_email_and_stale_or_wrong_provider_callbacks(): void
++    {
++        $user = User::factory()->create();
++        $this->post(route('social.signup.start', 'google'))->assertRedirect();
++        $state = session('state');
++        $this->get(route('social.callback', ['provider' => 'facebook', 'state' => $state, 'code' => 'code']))
++            ->assertSessionHasErrors('social');
++        $this->get(route('social.callback', ['provider' => 'google', 'state' => $state, 'code' => 'code']))
++            ->assertSessionHasErrors('social');
++        $this->post(route('social.signup.start', 'google'))->assertRedirect();
++        $this->completeCallback('google', 'google')->assertRedirect(route('social.signup.email'));
++        $this->post(route('social.signup.send'), ['email' => $user->email])->assertSessionHasErrors('email');
++        $this->assertDatabaseCount('social_accounts', 0);
++        $this->travel(16)->minutes();
++        $this->get(route('social.signup.email'))->assertForbidden();
++        $this->assertGuest();
++        $this->assertDatabaseCount('users', 1);
++    }
++
++    public function test_existing_subject_cannot_be_registered_again_or_linked_to_another_user(): void
++    {
++        $owner = User::factory()->create();
++        $other = User::factory()->create();
++        $account = new \App\Models\SocialAccount;
++        $account->forceFill(['user_id' => $owner->id, 'provider' => 'google',
++            'provider_user_id' => hash('sha256', 'subject')])->saveOrFail();
++        $this->post(route('social.signup.start', 'google'))->assertRedirect();
++        $this->completeCallback('google', 'google')->assertSessionHasErrors('social');
++        $this->assertGuest();
++        $this->actingAs($other, 'web')->withSession(['auth.password_confirmed_at' => time(),
++            'social.intent' => ['provider' => 'google', 'purpose' => 'link', 'user_id' => $other->id,
++                'version' => (int) $other->auth_version, 'expires_at' => now()->addMinute()->timestamp],
++            'state' => 'link-state']);
++        $this->completeCallback('google', 'google')->assertSessionHasErrors('social');
++        $this->assertDatabaseCount('social_accounts', 1);
++        $this->assertDatabaseHas('social_accounts', ['user_id' => $owner->id]);
++        $this->assertAuthenticatedAs($other);
++    }
++
++    public function test_instagram_not_exposed_as_general_consumer_login(): void
++    {
++        $this->post('/social/instagram/signup')->assertNotFound();
++        $this->post('/social/instagram/login')->assertNotFound();
++    }
++}

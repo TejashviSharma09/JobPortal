@@ -6,7 +6,7 @@
             <h2 class="font-semibold text-lg">{{ __('Linked accounts') }}</h2>
             @foreach ($providers as $provider)
                 <div class="flex items-center justify-between gap-3">
-                    <span>{{ ucfirst($provider) }}</span>
+                    <span>{{ \App\Http\Controllers\Auth\SocialController::label($provider) }}</span>
                     @if (in_array($provider, $linked, true))
                         <form method="POST" action="{{ route('security.social.unlink', $provider) }}">
                             @csrf

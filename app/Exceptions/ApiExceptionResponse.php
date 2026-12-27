@@ -24,7 +24,7 @@ final class ApiExceptionResponse
                 'code' => 'validation_failed',
                 'message' => 'The given data was invalid.',
                 'details' => $exception->errors(),
-            ]], $exception->status);
+            ]], $exception->status)->header('Cache-Control', 'no-store');
         }
 
         $status = match (true) {
@@ -40,6 +40,7 @@ final class ApiExceptionResponse
             404 => 'not_found',
             405 => 'method_not_allowed',
             409 => 'conflict',
+            419 => 'csrf_token_mismatch',
             422 => 'unprocessable_entity',
             429 => 'too_many_requests',
             default => $status >= 500 ? 'server_error' : 'http_error',
@@ -56,6 +57,6 @@ final class ApiExceptionResponse
             'code' => $code,
             'message' => Response::$statusTexts[$status] ?? 'Request failed',
             'details' => (object) [],
-        ]], $status, $headers);
+        ]], $status, $headers)->header('Cache-Control', 'no-store');
     }
 }

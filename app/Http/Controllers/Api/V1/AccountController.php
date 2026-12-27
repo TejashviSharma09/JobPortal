@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Models\Job;
+use App\Services\Api\SaveJobIdempotently;
 use Illuminate\Http\Request;
 use Laravel\Sanctum\TransientToken;
 
@@ -27,9 +28,17 @@ class AccountController
             ->orderByDesc('job_listings.id')->paginate(15, ['id', 'title']);
 
         return response()->json([
-            'data' => $jobs->items(),
+            'data' => $jobs->getCollection()->map(fn (Job $job) => ['id' => $job->id, 'title' => $job->title])->values(),
             'meta' => ['current_page' => $jobs->currentPage(), 'last_page' => $jobs->lastPage(), 'total' => $jobs->total()],
         ])->header('Cache-Control', 'no-store');
+    }
+
+    public function saveJob(Request $request, SaveJobIdempotently $action)
+    {
+        abort_unless($request->user()->currentAccessToken() instanceof TransientToken, 403);
+        $data = $request->validate(['job_id' => ['required', 'integer', 'min:1', 'max:'.PHP_INT_MAX]]);
+
+        return $action->execute($request, (int) $data['job_id']);
     }
 
     // Harmless same-origin SPA demonstration of a CSRF-protected POST.
