@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\RecruitmentReport;
 use App\Services\CompanyRecruitmentQueries;
+use Illuminate\Bus\Batchable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
@@ -17,7 +18,7 @@ use Throwable;
 
 class GenerateRecruitmentReport implements ShouldQueue
 {
-    use Queueable;
+    use Batchable, Queueable;
 
     public int $tries = 5;
     public int $timeout = 60;
@@ -47,6 +48,11 @@ class GenerateRecruitmentReport implements ShouldQueue
     public function handle(CompanyRecruitmentQueries $queries): void
     {
         try {
+            if ($this->batch()?->cancelled()) {
+                RecruitmentReport::query()->whereKey($this->reportId)->whereIn('status', ['pending', 'failed'])
+                    ->update(['status' => 'cancelled']);
+                return;
+            }
             $this->generate($queries);
         } catch (Throwable) {
             throw new RuntimeException('Recruitment report generation failed.');
@@ -60,7 +66,7 @@ class GenerateRecruitmentReport implements ShouldQueue
         $token = (string) Str::uuid();
         $report = DB::transaction(function () use ($token) {
             $report = RecruitmentReport::query()->lockForUpdate()->find($this->reportId);
-            if (!$report || in_array($report->status, ['completed', 'cancelled'], true)) {
+            if (!$report || in_array($report->status, ['completed', 'cancelled', 'expired'], true)) {
                 return null;
             }
             $report->forceFill(['status' => 'processing', 'job_token' => $this->jobToken, 'run_token' => $token])->saveOrFail();

@@ -46,6 +46,8 @@ class UpdateProfileRequest extends FormRequest
                 'dimensions:min_width=128,min_height=128,max_width=4096,max_height=4096',
             ],
 
+            'recruitment_digest_enabled' => ['sometimes', 'required', 'boolean'],
+
             'current_password' => ['nullable', 'string', 'max:1024'],
         ];
     }

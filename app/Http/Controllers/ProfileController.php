@@ -52,6 +52,10 @@ class ProfileController extends Controller
                     'name', 'email', 'phone', 'bio',
                 ]));
 
+                if ($request->has('recruitment_digest_enabled')) {
+                    $user->recruitment_digest_enabled = $request->boolean('recruitment_digest_enabled');
+                }
+
                 if ($user->isDirty('email')) {
                     $password = $request->validated('current_password');
                     if (!is_string($password) || !Hash::check($password, $user->password)) {

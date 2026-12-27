@@ -24,6 +24,11 @@
             @endforeach
         </ul>
     </section>
+    @if($digest)
+        <p class="mb-4 text-sm text-slate-600">
+            Daily digest ({{ $digest->data['day'] }} UTC): {{ $digest->data['new_applications'] }} new applications.
+        </p>
+    @endif
     <form method="GET" action="{{ route('employer-job-post.index') }}" class="mb-6 flex flex-wrap items-end gap-3">
         <input type="hidden" name="company_id" value="{{ $company->id }}">
         <label class="text-sm">Search

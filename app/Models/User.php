@@ -112,7 +112,8 @@ class User extends Authenticatable implements MustVerifyEmail
         return [
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
-            "is_platform_admin" => "boolean"
+            "is_platform_admin" => "boolean",
+            'recruitment_digest_enabled' => 'boolean'
         ];
     }
 

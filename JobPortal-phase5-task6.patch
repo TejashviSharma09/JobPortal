@@ -1,0 +1,1313 @@
+diff --git a/.env.example b/.env.example
+index 89b77b8..4fe8770 100644
+--- a/.env.example
++++ b/.env.example
+@@ -48,6 +48,8 @@ RECRUITMENT_CONFIRMATION_MAILER=array
+ 
+ CACHE_STORE=database
+ RECRUITMENT_CACHE_ENABLED=false
++RECRUITMENT_SCHEDULER_ENABLED=false
++RECRUITMENT_COORDINATION_STORE=database
+ # CACHE_PREFIX=
+ 
+ MEMCACHED_HOST=127.0.0.1
+diff --git a/app/Actions/JobLifecycle.php b/app/Actions/JobLifecycle.php
+index 77ec4d0..d79e420 100644
+--- a/app/Actions/JobLifecycle.php
++++ b/app/Actions/JobLifecycle.php
+@@ -5,6 +5,7 @@ namespace App\Actions;
+ use App\Enums\JobStatus;
+ use App\Events\CommittedEvents;
+ use App\Events\JobClosed;
++use App\Events\JobExpired;
+ use App\Events\JobPublished;
+ use App\Models\Job;
+ use App\Models\User;
+@@ -62,6 +63,22 @@ class JobLifecycle
+         });
+     }
+ 
++    // System-only transition; callers never submit an actor or arbitrary state.
++    public function expire(int $jobId): bool
++    {
++        return DB::transaction(function () use ($jobId) {
++            $job = Job::query()->lockForUpdate()->find($jobId);
++            if (!$job || $job->status !== JobStatus::Published || $job->effectiveStatus(now()) !== JobStatus::Expired) {
++                return false;
++            }
++            $job->status = JobStatus::Expired;
++            $this->save($job);
++            CommittedEvents::dispatch(new JobExpired($job->id, $job->company_id));
++
++            return true;
++        }, 3);
++    }
++
+     // Caller must already have the job lock and authorization. Restoring an
+     // archived listing must never silently put a former publication online.
+     public function retirePublicationForArchive(Job $job, CarbonInterface $at): void
+diff --git a/app/Console/Commands/CleanupRecruitmentReports.php b/app/Console/Commands/CleanupRecruitmentReports.php
+new file mode 100644
+index 0000000..62fec5e
+--- /dev/null
++++ b/app/Console/Commands/CleanupRecruitmentReports.php
+@@ -0,0 +1,61 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Models\RecruitmentReport;
++use App\Services\RecruitmentReportCleanup;
++use Illuminate\Console\Command;
++use Illuminate\Support\Facades\Storage;
++use Throwable;
++
++class CleanupRecruitmentReports extends Command
++{
++    protected $signature = 'jobs:cleanup-reports';
++    protected $description = 'Expire old completed reports and safely remove their files and abandoned UUID attempts';
++
++    public function handle(RecruitmentReportCleanup $cleanup): int
++    {
++        $expired = $deleted = $orphans = $failed = 0;
++        RecruitmentReport::where('status', 'completed')->where('completed_at', '<=', now()->subDays(config('recruitment.report_retention_days')))
++            ->select('id')->chunkById(100, function ($reports) use ($cleanup, &$expired, &$failed) {
++                foreach ($reports as $report) {
++                    try {
++                        $expired += (int) $cleanup->expire($report->id);
++                    } catch (Throwable) {
++                        $failed++;
++                    }
++                }
++            });
++        RecruitmentReport::where('status', 'expired')->whereNotNull('path')->select('id')
++            ->chunkById(100, function ($reports) use ($cleanup, &$deleted, &$failed) {
++                foreach ($reports as $report) {
++                    try {
++                        $deleted += (int) $cleanup->deleteExpired($report->id);
++                    } catch (Throwable) {
++                        $failed++;
++                    }
++                }
++            });
++
++        try {
++            // Flysystem directory listing is streamed, unlike allFiles().
++            $files = Storage::disk('private')->getDriver()->listContents('reports/recruitment', true);
++            foreach ($files as $file) {
++                if (!$file->isFile() || $file->lastModified() === null
++                    || $file->lastModified() > now()->subHours(config('recruitment.orphan_report_grace_hours'))->timestamp) {
++                    continue;
++                }
++                try {
++                    $orphans += (int) $cleanup->deleteOrphan($file->path());
++                } catch (Throwable) {
++                    $failed++;
++                }
++            }
++        } catch (Throwable) {
++            $failed++;
++        }
++
++        $this->info("Expired: {$expired}; report paths cleared: {$deleted}; orphans removed: {$orphans}; failures: {$failed}");
++        return $failed ? self::FAILURE : self::SUCCESS;
++    }
++}
+diff --git a/app/Console/Commands/DispatchRecruitmentDigests.php b/app/Console/Commands/DispatchRecruitmentDigests.php
+new file mode 100644
+index 0000000..5ddc83f
+--- /dev/null
++++ b/app/Console/Commands/DispatchRecruitmentDigests.php
+@@ -0,0 +1,48 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Jobs\SendRecruitmentDigest;
++use App\Models\CompanyMembership;
++use Carbon\CarbonImmutable;
++use Illuminate\Console\Command;
++use Throwable;
++
++class DispatchRecruitmentDigests extends Command
++{
++    protected $signature = 'jobs:dispatch-digests {--date= : Completed UTC day (YYYY-MM-DD, defaults to yesterday)}';
++    protected $description = 'Queue daily recruitment digests for opted-in active recruiters';
++
++    public function handle(): int
++    {
++        $today = CarbonImmutable::now('UTC')->startOfDay();
++        $day = $this->option('date') ?? $today->subDay()->toDateString();
++        try {
++            $date = CarbonImmutable::createFromFormat('!Y-m-d', $day, 'UTC');
++            if (!$date || $date->toDateString() !== $day || $date->gte($today) || $date->lt($today->subDays(30))) {
++                throw new \InvalidArgumentException;
++            }
++        } catch (Throwable) {
++            $this->error('Date must be a completed UTC day within the last 30 days.');
++            return self::FAILURE;
++        }
++
++        $attempted = $failed = 0;
++        CompanyMembership::query()->recruiting()->whereHas('user', fn ($query) => $query
++            ->whereNotNull('email_verified_at')->where('recruitment_digest_enabled', true))
++            ->select(['id', 'company_id', 'user_id'])->chunkById(100, function ($members) use ($day, &$attempted, &$failed) {
++                foreach ($members as $member) {
++                    try {
++                        SendRecruitmentDigest::dispatch($member->company_id, $member->user_id, $day)
++                            ->onQueue('notifications')->afterCommit();
++                        $attempted++;
++                    } catch (Throwable) {
++                        $failed++;
++                    }
++                }
++            });
++        $this->info("Dispatch attempts: {$attempted}; failures: {$failed} (unique locks may suppress duplicates).");
++
++        return $failed ? self::FAILURE : self::SUCCESS;
++    }
++}
+diff --git a/app/Console/Commands/DispatchRecruitmentReportBatch.php b/app/Console/Commands/DispatchRecruitmentReportBatch.php
+new file mode 100644
+index 0000000..9a28dfe
+--- /dev/null
++++ b/app/Console/Commands/DispatchRecruitmentReportBatch.php
+@@ -0,0 +1,63 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Jobs\GenerateRecruitmentReport;
++use App\Jobs\NotifyRecruitmentReportReady;
++use App\Models\Company;
++use App\Models\RecruitmentReport;
++use App\Models\User;
++use Illuminate\Console\Command;
++use Illuminate\Support\Facades\Bus;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Gate;
++use Throwable;
++
++class DispatchRecruitmentReportBatch extends Command
++{
++    protected $signature = 'jobs:batch-reports {--actor-id= : Verified recruiter ID} {--company-id=* : Company IDs (1-20)}';
++    protected $description = 'Operator-only bulk report requests, with one generate/notify chain per authorized company';
++
++    public function handle(): int
++    {
++        $ids = $this->option('company-id');
++        $actorId = filter_var($this->option('actor-id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
++        if (!$actorId || count($ids) < 1 || count($ids) > 20) {
++            $this->error('Provide an actor and 1-20 company IDs.');
++            return self::FAILURE;
++        }
++        $ids = array_map(fn ($id) => filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]), $ids);
++        if (in_array(false, $ids, true) || count(array_unique($ids)) !== count($ids)) {
++            $this->error('Company IDs must be positive and distinct.');
++            return self::FAILURE;
++        }
++        $actor = User::find($actorId);
++        $companies = Company::whereKey($ids)->get();
++        if (!$actor || $companies->count() !== count($ids)
++            || $companies->contains(fn ($company) => !Gate::forUser($actor)->allows('viewRecruitment', $company))) {
++            $this->error('Actor is not authorized for every selected company.');
++            return self::FAILURE;
++        }
++
++        // Persist all requests before dispatch. Do not create records for an
++        // unauthorized subset; each worker rechecks the original requester.
++        $reports = DB::transaction(function () use ($companies, $actor) {
++            return $companies->map(fn ($company) => RecruitmentReport::forceCreate([
++                'company_id' => $company->id, 'requested_by' => $actor->id, 'status' => 'pending',
++            ]))->pluck('id')->all();
++        });
++        $chains = array_map(fn ($id) => [new GenerateRecruitmentReport($id), new NotifyRecruitmentReportReady($id)], $reports);
++        try {
++            $batch = Bus::batch($chains)->name('Recruitment exports')->allowFailures()
++                ->onConnection(config('queue.default'))->onQueue('reports')->dispatch();
++        } catch (Throwable) {
++            RecruitmentReport::whereKey($reports)->where('status', 'pending')->update(['status' => 'failed']);
++            $this->error('Batch dispatch failed; inspect persisted report IDs before retrying: '.implode(', ', $reports));
++            return self::FAILURE;
++        }
++        $this->info('Batch ID: '.$batch->id);
++        $this->info('Report IDs: '.implode(', ', $reports));
++
++        return self::SUCCESS;
++    }
++}
+diff --git a/app/Console/Commands/ExpireRecruitmentJobs.php b/app/Console/Commands/ExpireRecruitmentJobs.php
+new file mode 100644
+index 0000000..d51d032
+--- /dev/null
++++ b/app/Console/Commands/ExpireRecruitmentJobs.php
+@@ -0,0 +1,34 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Actions\JobLifecycle;
++use App\Enums\JobStatus;
++use App\Models\Job;
++use Illuminate\Console\Command;
++use Throwable;
++
++class ExpireRecruitmentJobs extends Command
++{
++    protected $signature = 'jobs:expire';
++    protected $description = 'Persist effective expiry of non-archived published jobs';
++
++    public function handle(JobLifecycle $lifecycle): int
++    {
++        $expired = $failed = 0;
++        Job::query()->where('status', JobStatus::Published->value)
++            ->whereNotNull('expires_at')->where('expires_at', '<=', now())
++            ->select('id')->chunkById(100, function ($jobs) use ($lifecycle, &$expired, &$failed) {
++                foreach ($jobs as $job) {
++                    try {
++                        $expired += (int) $lifecycle->expire($job->id);
++                    } catch (Throwable) {
++                        $failed++;
++                    }
++                }
++            });
++        $this->info("Expired: {$expired}; failures: {$failed}");
++
++        return $failed ? self::FAILURE : self::SUCCESS;
++    }
++}
+diff --git a/app/Events/JobExpired.php b/app/Events/JobExpired.php
+new file mode 100644
+index 0000000..c373640
+--- /dev/null
++++ b/app/Events/JobExpired.php
+@@ -0,0 +1,8 @@
++<?php
++
++namespace App\Events;
++
++final readonly class JobExpired
++{
++    public function __construct(public int $jobId, public ?int $companyId) {}
++}
+diff --git a/app/Http/Controllers/EmployerJobPostController.php b/app/Http/Controllers/EmployerJobPostController.php
+index d7ca63d..774faca 100644
+--- a/app/Http/Controllers/EmployerJobPostController.php
++++ b/app/Http/Controllers/EmployerJobPostController.php
+@@ -37,7 +37,12 @@ class EmployerJobPostController extends Controller
+         $jobs = $queries->jobs($request->user(), $company, 5, $filters)->appends(['company_id' => $company->id]);
+         $counts = $queries->cachedCompanyCounts($request->user(), $company);
+ 
+-        return view('employer_job_post.index', compact('jobs', 'company', 'counts', 'filters'));
++        $digest = $request->user()->recruitment_digest_enabled
++            ? $request->user()->notifications()->where('type', \App\Notifications\DailyRecruitmentDigest::class)
++                ->where('data->company_id', $company->id)->orderByDesc('data->day')->latest()->first()
++            : null;
++
++        return view('employer_job_post.index', compact('jobs', 'company', 'counts', 'filters', 'digest'));
+     }
+ 
+     public function applications(Job $job, Request $request, CompanyRecruitmentQueries $queries)
+diff --git a/app/Http/Controllers/ProfileController.php b/app/Http/Controllers/ProfileController.php
+index b73a685..b2fbb0c 100644
+--- a/app/Http/Controllers/ProfileController.php
++++ b/app/Http/Controllers/ProfileController.php
+@@ -52,6 +52,10 @@ class ProfileController extends Controller
+                     'name', 'email', 'phone', 'bio',
+                 ]));
+ 
++                if ($request->has('recruitment_digest_enabled')) {
++                    $user->recruitment_digest_enabled = $request->boolean('recruitment_digest_enabled');
++                }
++
+                 if ($user->isDirty('email')) {
+                     $password = $request->validated('current_password');
+                     if (!is_string($password) || !Hash::check($password, $user->password)) {
+diff --git a/app/Http/Requests/UpdateProfileRequest.php b/app/Http/Requests/UpdateProfileRequest.php
+index fbf1fa7..41a12f6 100644
+--- a/app/Http/Requests/UpdateProfileRequest.php
++++ b/app/Http/Requests/UpdateProfileRequest.php
+@@ -46,6 +46,8 @@ class UpdateProfileRequest extends FormRequest
+                 'dimensions:min_width=128,min_height=128,max_width=4096,max_height=4096',
+             ],
+ 
++            'recruitment_digest_enabled' => ['sometimes', 'required', 'boolean'],
++
+             'current_password' => ['nullable', 'string', 'max:1024'],
+         ];
+     }
+diff --git a/app/Jobs/GenerateRecruitmentReport.php b/app/Jobs/GenerateRecruitmentReport.php
+index 7075420..39b12fa 100644
+--- a/app/Jobs/GenerateRecruitmentReport.php
++++ b/app/Jobs/GenerateRecruitmentReport.php
+@@ -4,6 +4,7 @@ namespace App\Jobs;
+ 
+ use App\Models\RecruitmentReport;
+ use App\Services\CompanyRecruitmentQueries;
++use Illuminate\Bus\Batchable;
+ use Illuminate\Contracts\Queue\ShouldQueue;
+ use Illuminate\Foundation\Queue\Queueable;
+ use Illuminate\Queue\Middleware\WithoutOverlapping;
+@@ -17,7 +18,7 @@ use Throwable;
+ 
+ class GenerateRecruitmentReport implements ShouldQueue
+ {
+-    use Queueable;
++    use Batchable, Queueable;
+ 
+     public int $tries = 5;
+     public int $timeout = 60;
+@@ -47,6 +48,11 @@ class GenerateRecruitmentReport implements ShouldQueue
+     public function handle(CompanyRecruitmentQueries $queries): void
+     {
+         try {
++            if ($this->batch()?->cancelled()) {
++                RecruitmentReport::query()->whereKey($this->reportId)->whereIn('status', ['pending', 'failed'])
++                    ->update(['status' => 'cancelled']);
++                return;
++            }
+             $this->generate($queries);
+         } catch (Throwable) {
+             throw new RuntimeException('Recruitment report generation failed.');
+@@ -60,7 +66,7 @@ class GenerateRecruitmentReport implements ShouldQueue
+         $token = (string) Str::uuid();
+         $report = DB::transaction(function () use ($token) {
+             $report = RecruitmentReport::query()->lockForUpdate()->find($this->reportId);
+-            if (!$report || in_array($report->status, ['completed', 'cancelled'], true)) {
++            if (!$report || in_array($report->status, ['completed', 'cancelled', 'expired'], true)) {
+                 return null;
+             }
+             $report->forceFill(['status' => 'processing', 'job_token' => $this->jobToken, 'run_token' => $token])->saveOrFail();
+diff --git a/app/Jobs/NotifyRecruitmentReportReady.php b/app/Jobs/NotifyRecruitmentReportReady.php
+new file mode 100644
+index 0000000..11536eb
+--- /dev/null
++++ b/app/Jobs/NotifyRecruitmentReportReady.php
+@@ -0,0 +1,60 @@
++<?php
++
++namespace App\Jobs;
++
++use App\Models\RecruitmentReport;
++use App\Notifications\RecruitmentReportReady;
++use App\Services\RecruitmentNotificationDelivery;
++use Illuminate\Bus\Batchable;
++use Illuminate\Contracts\Queue\ShouldQueue;
++use Illuminate\Foundation\Queue\Queueable;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Support\Facades\Log;
++use Ramsey\Uuid\Uuid;
++use RuntimeException;
++use Throwable;
++
++class NotifyRecruitmentReportReady implements ShouldQueue
++{
++    use Batchable, Queueable;
++
++    public int $tries = 5;
++    public int $timeout = 60;
++
++    public function __construct(public readonly int $reportId) {}
++
++    public function tags(): array
++    {
++        return ['recruitment', 'reports', 'report-ready'];
++    }
++
++    public function backoff(): array
++    {
++        return [15, 60, 120, 180];
++    }
++
++    public function handle(RecruitmentNotificationDelivery $delivery): void
++    {
++        try {
++            if ($this->batch()?->cancelled()) {
++                return;
++            }
++            $report = RecruitmentReport::find($this->reportId);
++            $recipient = $report?->requester()->first();
++            if (!$report || $report->status !== 'completed' || !$recipient
++                || !Gate::forUser($recipient)->allows('view', $report)) {
++                return;
++            }
++
++            $key = Uuid::uuid5(Uuid::NAMESPACE_URL, "jobportal:report-ready:{$report->id}:{$recipient->id}")->toString();
++            $delivery->databaseWithKey($recipient, new RecruitmentReportReady($report->id, $report->company_id), $key);
++        } catch (Throwable) {
++            throw new RuntimeException('Recruitment report notification failed.');
++        }
++    }
++
++    public function failed(?Throwable $exception): void
++    {
++        Log::warning('Recruitment report notification exhausted its attempts.');
++    }
++}
+diff --git a/app/Jobs/SendRecruitmentDigest.php b/app/Jobs/SendRecruitmentDigest.php
+new file mode 100644
+index 0000000..742783c
+--- /dev/null
++++ b/app/Jobs/SendRecruitmentDigest.php
+@@ -0,0 +1,81 @@
++<?php
++
++namespace App\Jobs;
++
++use App\Models\Company;
++use App\Models\User;
++use App\Notifications\DailyRecruitmentDigest;
++use App\Services\RecruitmentNotificationDelivery;
++use Carbon\CarbonImmutable;
++use Illuminate\Contracts\Cache\Repository;
++use Illuminate\Contracts\Queue\ShouldBeUnique;
++use Illuminate\Contracts\Queue\ShouldQueue;
++use Illuminate\Foundation\Queue\Queueable;
++use Illuminate\Support\Facades\Cache;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Support\Facades\Log;
++use Ramsey\Uuid\Uuid;
++use RuntimeException;
++use Throwable;
++
++class SendRecruitmentDigest implements ShouldQueue, ShouldBeUnique
++{
++    use Queueable;
++
++    public int $tries = 5;
++    public int $timeout = 60;
++    public int $uniqueFor = 3600;
++
++    public function __construct(public readonly int $companyId, public readonly int $recipientId, public readonly string $day) {}
++
++    public function uniqueId(): string
++    {
++        return "{$this->companyId}:{$this->recipientId}:{$this->day}";
++    }
++
++    public function uniqueVia(): Repository
++    {
++        return Cache::store(config('recruitment.coordination_store'));
++    }
++
++    public function tags(): array
++    {
++        return ['recruitment', 'notifications', 'daily-digest'];
++    }
++
++    public function backoff(): array
++    {
++        return [15, 60, 120, 180];
++    }
++
++    public function handle(RecruitmentNotificationDelivery $delivery): void
++    {
++        try {
++            $recipient = User::find($this->recipientId);
++            $company = Company::find($this->companyId);
++            if (!$recipient || !$company || !$recipient->recruitment_digest_enabled
++                || !Gate::forUser($recipient)->allows('viewRecruitment', $company)) {
++                return;
++            }
++
++            $start = CarbonImmutable::createFromFormat('!Y-m-d', $this->day, 'UTC');
++            $count = $company->jobApplications()->where('job_applications.created_at', '>=', $start)
++                ->where('job_applications.created_at', '<', $start->addDay())->count();
++            // Fresh authorization and preferences after the aggregate read.
++            $recipient = User::find($this->recipientId);
++            if (!$recipient || !$recipient->recruitment_digest_enabled
++                || !Gate::forUser($recipient)->allows('viewRecruitment', $company)) {
++                return;
++            }
++            $key = Uuid::uuid5(Uuid::NAMESPACE_URL, 'jobportal:digest:'.$this->uniqueId())->toString();
++            $delivery->databaseWithKey($recipient, new DailyRecruitmentDigest($this->companyId, $this->day, $count), $key);
++        } catch (Throwable) {
++            throw new RuntimeException('Recruitment digest delivery failed.');
++        }
++    }
++
++    public function failed(?Throwable $exception): void
++    {
++        Log::warning('Recruitment digest exhausted its attempts.');
++    }
++}
+diff --git a/app/Listeners/InvalidateRecruitmentCache.php b/app/Listeners/InvalidateRecruitmentCache.php
+index ad88504..d8c0f72 100644
+--- a/app/Listeners/InvalidateRecruitmentCache.php
++++ b/app/Listeners/InvalidateRecruitmentCache.php
+@@ -5,16 +5,17 @@ namespace App\Listeners;
+ use App\Events\ApplicationStatusChanged;
+ use App\Events\ApplicationSubmitted;
+ use App\Events\JobClosed;
++use App\Events\JobExpired;
+ use App\Events\JobPublished;
+ use App\Services\RecruitmentCache;
+ 
+ final class InvalidateRecruitmentCache
+ {
+-    // Discovered synchronous listener; all four events originate in CommittedEvents.
+-    public function handle(JobPublished|JobClosed|ApplicationSubmitted|ApplicationStatusChanged $event): void
++    // Discovered synchronous listener; all events originate in CommittedEvents.
++    public function handle(JobPublished|JobClosed|JobExpired|ApplicationSubmitted|ApplicationStatusChanged $event): void
+     {
+         $cache = app(RecruitmentCache::class);
+-        if ($event instanceof JobPublished || $event instanceof JobClosed) {
++        if ($event instanceof JobPublished || $event instanceof JobClosed || $event instanceof JobExpired) {
+             $cache->invalidate('public:catalogue');
+             if ($event->companyId !== null) {
+                 $cache->invalidate('public:related:'.$event->companyId);
+diff --git a/app/Models/User.php b/app/Models/User.php
+index 39ba146..bd3e1fd 100644
+--- a/app/Models/User.php
++++ b/app/Models/User.php
+@@ -112,7 +112,8 @@ class User extends Authenticatable implements MustVerifyEmail
+         return [
+             'email_verified_at' => 'datetime',
+             'password' => 'hashed',
+-            "is_platform_admin" => "boolean"
++            "is_platform_admin" => "boolean",
++            'recruitment_digest_enabled' => 'boolean'
+         ];
+     }
+ 
+diff --git a/app/Notifications/DailyRecruitmentDigest.php b/app/Notifications/DailyRecruitmentDigest.php
+new file mode 100644
+index 0000000..51425ff
+--- /dev/null
++++ b/app/Notifications/DailyRecruitmentDigest.php
+@@ -0,0 +1,21 @@
++<?php
++
++namespace App\Notifications;
++
++use Illuminate\Notifications\Notification;
++
++class DailyRecruitmentDigest extends Notification
++{
++    public function __construct(public readonly int $companyId, public readonly string $day, public readonly int $newApplications) {}
++
++    public function via(object $notifiable): array
++    {
++        return ['database'];
++    }
++
++    public function toDatabase(object $notifiable): array
++    {
++        return ['company_id' => $this->companyId, 'day' => $this->day,
++            'new_applications' => $this->newApplications];
++    }
++}
+diff --git a/app/Notifications/RecruitmentReportReady.php b/app/Notifications/RecruitmentReportReady.php
+new file mode 100644
+index 0000000..06b8399
+--- /dev/null
++++ b/app/Notifications/RecruitmentReportReady.php
+@@ -0,0 +1,21 @@
++<?php
++
++namespace App\Notifications;
++
++use Illuminate\Notifications\Notification;
++
++class RecruitmentReportReady extends Notification
++{
++    public function __construct(public readonly int $reportId, public readonly int $companyId) {}
++
++    public function via(object $notifiable): array
++    {
++        return ['database'];
++    }
++
++    public function toDatabase(object $notifiable): array
++    {
++        return ['report_id' => $this->reportId, 'company_id' => $this->companyId,
++            'message' => 'Your recruitment report is ready.'];
++    }
++}
+diff --git a/app/Services/RecruitmentNotificationDelivery.php b/app/Services/RecruitmentNotificationDelivery.php
+index ab0f12d..4f75ae6 100644
+--- a/app/Services/RecruitmentNotificationDelivery.php
++++ b/app/Services/RecruitmentNotificationDelivery.php
+@@ -21,7 +21,12 @@ class RecruitmentNotificationDelivery
+     public function database(User $recipient, Notification $notification, int $applicationId): void
+     {
+         // Stable primary key for the logical effect, independent of job attempts.
+-        $notification->id = $this->key($applicationId, $recipient->id, $notification::class);
++        $this->databaseWithKey($recipient, $notification, $this->key($applicationId, $recipient->id, $notification::class));
++    }
++
++    public function databaseWithKey(User $recipient, Notification $notification, string $key): void
++    {
++        $notification->id = $key;
+         if ($recipient->notifications()->whereKey($notification->id)->exists()) {
+             return;
+         }
+diff --git a/app/Services/RecruitmentReportCleanup.php b/app/Services/RecruitmentReportCleanup.php
+new file mode 100644
+index 0000000..d705966
+--- /dev/null
++++ b/app/Services/RecruitmentReportCleanup.php
+@@ -0,0 +1,92 @@
++<?php
++
++namespace App\Services;
++
++use App\Models\RecruitmentReport;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Storage;
++use Illuminate\Support\Str;
++use RuntimeException;
++
++class RecruitmentReportCleanup
++{
++    public function expire(int $reportId): bool
++    {
++        return DB::transaction(function () use ($reportId) {
++            $report = RecruitmentReport::query()->lockForUpdate()->find($reportId);
++            if (!$report || $report->status !== 'completed' || !$report->completed_at
++                || $report->completed_at->gt(now()->subDays(config('recruitment.report_retention_days')))) {
++                return false;
++            }
++            // Persist the terminal state first. Even if storage deletion fails,
++            // downloads now deny access and future runs can retry cleanup.
++            $report->forceFill(['status' => 'expired'])->saveOrFail();
++
++            return true;
++        }, 3);
++    }
++
++    public function deleteExpired(int $reportId): bool
++    {
++        return DB::transaction(function () use ($reportId) {
++            $report = RecruitmentReport::query()->lockForUpdate()->find($reportId);
++            if (!$report || $report->status !== 'expired' || !$report->path) {
++                return false;
++            }
++            $parsed = $this->parse($report->path);
++            if (!$parsed || $parsed[0] !== $report->id) {
++                throw new RuntimeException('Unexpected report path.');
++            }
++
++            $this->delete($report->path);
++            $report->forceFill(['path' => null])->saveOrFail();
++
++            return true;
++        });
++    }
++
++    public function deleteOrphan(string $path): bool
++    {
++        $parsed = $this->parse($path);
++        if (!$parsed) {
++            return false; // Unknown filenames, directories and CVs are not touched.
++        }
++        [$reportId, $token] = $parsed;
++        $disk = Storage::disk('private');
++
++        return DB::transaction(function () use ($path, $reportId, $token, $disk) {
++            // A writer must own this same report row and token to publish.
++            $report = RecruitmentReport::query()->lockForUpdate()->find($reportId);
++            if ($report && ($report->path === $path
++                || ($report->status === 'processing' && $report->run_token === $token))) {
++                return false;
++            }
++            if (RecruitmentReport::query()->useWritePdo()->where('path', $path)->exists()
++                || !$disk->exists($path)
++                || $disk->lastModified($path) > now()->subHours(config('recruitment.orphan_report_grace_hours'))->timestamp) {
++                return false;
++            }
++
++            $this->delete($path);
++            return true;
++        });
++    }
++
++    private function parse(string $path): ?array
++    {
++        if (!preg_match('~^reports/recruitment/([1-9][0-9]*)/([0-9a-f-]{36})\.csv$~D', $path, $parts)
++            || !Str::isUuid($parts[2])) {
++            return null;
++        }
++        $id = filter_var($parts[1], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
++        return $id ? [$id, $parts[2]] : null;
++    }
++
++    private function delete(string $path): void
++    {
++        $disk = Storage::disk('private');
++        if ($disk->exists($path) && !$disk->delete($path)) {
++            throw new RuntimeException('Report deletion failed.');
++        }
++    }
++}
+diff --git a/config/cache.php b/config/cache.php
+index e644de7..ca8e20b 100644
+--- a/config/cache.php
++++ b/config/cache.php
+@@ -78,6 +78,13 @@ return [
+             'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', 'queue_locks'),
+         ],
+ 
++        // Both mutex values and locks live on the non-evictable queue-lock DB.
++        'redis_coordination' => [
++            'driver' => 'redis',
++            'connection' => 'queue_locks',
++            'lock_connection' => 'queue_locks',
++        ],
++
+         'dynamodb' => [
+             'driver' => 'dynamodb',
+             'key' => env('AWS_ACCESS_KEY_ID'),
+diff --git a/config/recruitment.php b/config/recruitment.php
+index d3324ea..7b05f2f 100644
+--- a/config/recruitment.php
++++ b/config/recruitment.php
+@@ -1,6 +1,11 @@
+ <?php
+ 
+ return [
++    // Shared durable database cache: scheduler and unique-job coordination.
++    'coordination_store' => env('RECRUITMENT_COORDINATION_STORE', 'database'),
++    'scheduler_enabled' => env('RECRUITMENT_SCHEDULER_ENABLED', false),
++    'report_retention_days' => 7,
++    'orphan_report_grace_hours' => 24,
+     // Use an explicitly configured SMTP/provider transport for deployment.
+     // Array is a safe local/test sink; avoid logging recipient addresses.
+     'confirmation_mailer' => env('RECRUITMENT_CONFIRMATION_MAILER', 'array'),
+diff --git a/database/migrations/2026_12_27_090000_add_recruitment_scheduling_fields.php b/database/migrations/2026_12_27_090000_add_recruitment_scheduling_fields.php
+new file mode 100644
+index 0000000..efea21a
+--- /dev/null
++++ b/database/migrations/2026_12_27_090000_add_recruitment_scheduling_fields.php
+@@ -0,0 +1,32 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::table('users', function (Blueprint $table) {
++            $table->boolean('recruitment_digest_enabled')->default(false);
++        });
++        Schema::table('job_listings', function (Blueprint $table) {
++            $table->index(['status', 'expires_at', 'id'], 'jp_jobs_expiry_scan_idx');
++        });
++        Schema::table('recruitment_reports', function (Blueprint $table) {
++            $table->index(['status', 'completed_at', 'id'], 'jp_reports_retention_idx');
++            $table->index('path', 'jp_reports_path_idx');
++        });
++    }
++
++    public function down(): void
++    {
++        Schema::table('recruitment_reports', function (Blueprint $table) {
++            $table->dropIndex('jp_reports_path_idx');
++            $table->dropIndex('jp_reports_retention_idx');
++        });
++        Schema::table('job_listings', fn (Blueprint $table) => $table->dropIndex('jp_jobs_expiry_scan_idx'));
++        Schema::table('users', fn (Blueprint $table) => $table->dropColumn('recruitment_digest_enabled'));
++    }
++};
+diff --git a/docs/phase-5/phase-5-task-6.md b/docs/phase-5/phase-5-task-6.md
+new file mode 100644
+index 0000000..f0b266b
+--- /dev/null
++++ b/docs/phase-5/phase-5-task-6.md
+@@ -0,0 +1,169 @@
++# Phase 5 Task 6 — Advanced queue patterns and scheduling
++
++Base: main b539b789e42309fb676b76e3feafdb71c5bb2b9c (Task 5 Caching).
++Existing jobs, failed_jobs, job_batches and report/mail delivery schema
++verified from migrations. Add one reversible migration for user digest preference
++(default false) and expiry/report lookup indexes; no new dependencies.
++
++## Workflows
++
++| Schedule (UTC) | Command | Effect |
++| --- | --- | --- |
++| Every 5 minutes | jobs:expire | Persist effective expiry via locked lifecycle transition |
++| Daily 08:00 | jobs:dispatch-digests | Queue yesterday's digest per opted-in verified active recruiter and company |
++| Daily 03:00 | jobs:cleanup-reports | Expire reports after 7 days, clean expired and abandoned report files |
++| Every 5 minutes when queue is Redis | horizon:snapshot | Existing Horizon metrics |
++
++Schedule jobs opt in with RECRUITMENT_SCHEDULER_ENABLED=true after migrating
++and confirming queue worker and shared cache. RECRUITMENT_COORDINATION_STORE
++must be database (default, shared primary DB and cache/lock tables) or
++redis_coordination (shared durable queue_locks Redis connection, NOT Redis
++business cache on port 6380). Use the same app/cache/Redis prefixes across
++all instances. Schedule::useCache applies to Horizon's existing snapshot too.
++Do not use array/file or the evictable cache for distributed mutexes.
++Queue-specific WithoutOverlapping uses the default cache store (keep database
++or a correctly configured shared durable lock connection). No scheduler lock
++is a substitute for database integrity. withoutOverlapping TTLs are in minutes;
++ensure commands finish within the lease at production volume.
++
++Expiry uses a 100-row keyset scan and a separate transaction/row lock per job,
++rechecks status and expiry, emits JobExpired only after commit, invalidates
++Task 5 catalogue and related cache scopes. A close/archive or another expiry
++may win first; the loser skips. Public listings and submission already enforce
++effective expiry even when the scheduler is offline. No arbitrary job updates.
++
++Digest is opt-in via the authenticated user's profile. It uses the database
++notification channel (no mailing cost/recipient info in queue); the employer
++dashboard shows the latest digest for its currently authorized company.
++Each digest counts new applications in one completed UTC day; includes
++historical archived jobs via tenant-resolved company relation. Avoid candidate
++names, CVs, salary or individual application details. No email digest is added:
++existing queued confirmation mailable remains unchanged; future channels
++require separate opt-in and delivery ledger. Existing application notifications
++are not switched off by the digest preference. Job re-fetches current user,
++company, membership and preference; skipped on revocation or opt-out.
++The policy still governs display, including historical notifications after
++revocation. A concurrent revocation can race delivery, so no sensitive data is
++included and dashboard auth is checked live.
++
++SendRecruitmentDigest implements ShouldBeUnique with a one-hour durable lock
++via uniqueVia, stable company/recipient/day identifier. Uniqueness suppresses
++concurrent dispatch, not duplicate side effects. A deterministic UUID database
++notification PK prevents repeat inserts even after lock release/expiry and
++replay; retain notification records during the 30-day manual replay window.
++Dispatch attempts include suppressed duplicates. Scheduler downtime does not
++automatically backfill; operator can rerun a date (up to last 30 completed days).
++If enqueue fails after a unique lock is acquired, wait for lock expiry or
++inspect/recover the specific lock; never flush shared cache.
++
++## Chains and batches
++
++Operator-only (trusted shell; do not expose as public endpoint):
++
++    php artisan jobs:batch-reports --actor-id=1 --company-id=1 --company-id=2
++
++Replace IDs, ensure actor is an active authorized recruiter for EVERY selected
++company. Max 20 distinct companies per batch. All requests are persisted
++first, then Bus::batch dispatches one chain per company on the reports queue:
++
++    GenerateRecruitmentReport -> NotifyRecruitmentReportReady
++
++The existing report generator uses WithoutOverlapping and durable row/run
++tokens. Batchable jobs use the existing job_batches table. The ready job
++rechecks report completion, requester and tenant access; stable notification
++UUID deduplicates, no path or recipient details in job payload or tags. If
++generation fails the chain does not advance until successful retry; allowFailures
++prevents one company's failed chain cancelling other companies. Inspect batch
++progress and individual report status (a cancelled report may count as a
++successfully handled job, not an exported file). Existing single-report HTTP
++endpoint remains unchanged. Cancellation of batches prevents pending work
++where checked; already-running jobs may finish. There is no public cancellation UI.
++The batch is not an all-or-nothing business transaction: queue enqueue and DB
++commit are not atomic across Redis; on dispatch failure pending records are
++marked failed; previously queued work may still finish. Review IDs and queue
++state before retry; re-running bulk command intentionally creates new requests.
++
++Existing private status/download endpoints still enforce requester and current
++tenant policies. Report-ready database notification is stored; operator can
++use report IDs/status URL to inspect/download. No new aggregate PII export.
++
++## File cleanup safety
++
++Completed report status becomes expired after seven days. Commit terminal
++status before deletion; deny downloads and prevent report generation retries
++from resurrecting expired reports. Paths remain in DB if delete fails; next
++execution retries. Delete only expected report-id/UUID.csv paths on private disk.
++Foreign, recent, referenced and active run-token files are protected. Stream
++Flysystem listing of reports/recruitment; only old (24h+) unreferenced UUID
++attempt files are deleted under report row lock. An active worker's current
++token is preserved even if abandoned for a long time; reconcile stuck worker
++state explicitly after verifying no worker owns it. No CVs or pending upload
++intents are automatically deleted; existing jobs:reconcile-cvs still requires
++maintenance and all writers paused. Local private disk is currently used;
++multi-node deployments must share private storage and DB. A download begun
++before expiry may complete or race deletion; new requests deny expired reports.
++Chunked scans and streamed listing bound memory, not total wall time: monitor
++duration and lease; very large deployments need cursor-based scheduling.
++
++## Run locally (disposable MySQL and Redis)
++
++    php artisan migrate
++    php artisan config:clear
++    php artisan event:clear
++    php artisan event:list
++    php artisan test --filter=RecruitmentSchedulingTest
++    JOBPORTAL_REDIS_TEST=1 php artisan test --filter=test_real_redis_digest_and_report_batch_chain
++    php artisan test
++
++Set RECRUITMENT_SCHEDULER_ENABLED=true in .env only after successful migration,
++then config:clear. If running Horizon, restart gracefully after changing config
++or job code (horizon:terminate under process supervision). If using database
++queue, run an actual worker for notifications, default, reports instead; don't
++run a second unintentional consumer on the same queues.
++
++    php artisan schedule:list
++    php artisan jobs:expire
++    php artisan jobs:expire
++    php artisan jobs:dispatch-digests
++    php artisan jobs:dispatch-digests
++    php artisan jobs:batch-reports --actor-id=1 --company-id=1
++    php artisan jobs:cleanup-reports
++    php artisan jobs:cleanup-reports
++    php artisan schedule:run
++
++Use disposable fixtures: expired and future jobs, two companies, opted-in
++recruiters, revocation/opt-out before processing, old/current/abandoned report
++files. Confirm expiry/event once, one notification per day/recipient/company,
++two jobs per report chain, no foreign report and no duplicate file/effect
++after retry. Confirm expired downloads 404 and active/CV files untouched.
++Run schedule:run at a due minute (every fifth minute for expiry, 03:00/08:00
++UTC for daily tasks) and check scheduler output and queue state. Manual
++commands exercise workflows without waiting; they do not prove cron itself.
++For a staging worker failure, use the Task 4 failure/recovery runbook; inspect
++failed jobs and retry one through queue:retry or Horizon, never both. For batch
++failures use queue:retry-batch <batch-id> only after verifying original failed
++jobs and current report authorization. Retain job_batches metadata while work
++is pending; inspect queue:prune-batches --help before pruning finished batches.
++In local environment with Redis store active, inspect cache:prune-stale-tags
++availability and run during maintenance if needed, never flushall.
++
++Cron (one per server, app service account; shared cache elects one runner):
++
++    * * * * * cd /absolute/path/to/JobPortal && php artisan schedule:run >> /var/log/jobportal-scheduler.log 2>&1
++
++Use actual PHP CLI path, restricted log permissions, rotation and alerting on
++nonzero failures. A single dedicated cron host is also valid. Monitor missed
++schedules and queue lag. Keep worker timeout 75 < retry_after 150; individual
++jobs 60s. Rebuild config/event caches on deployment. Stop scheduler flag before
++rollback; drain queues that reference new job classes first, then revert code
++and migration. Expired files cannot be restored by migration rollback; use
++backups where retention policy permits.
++
++## Phase 5 completion evidence
++
++Record actual PHP and Composer version, php artisan test summary, MySQL schema
++and transaction/rollback results, DB worker/Redis/Horizon results and recovery,
++Task 5 benchmark (SQL count, ms, hit ratio), scheduler discovery/cron run,
++duplicate dispatch, expiry and cleanup outcomes. Current environment lacks PHP,
++Composer, MySQL, Redis and Docker. Patch applicability only; runtime acceptance
++criteria and measured performance remain pending, including previous tasks.
+diff --git a/resources/views/employer_job_post/index.blade.php b/resources/views/employer_job_post/index.blade.php
+index db40df4..ddfbbf6 100644
+--- a/resources/views/employer_job_post/index.blade.php
++++ b/resources/views/employer_job_post/index.blade.php
+@@ -24,6 +24,11 @@
+             @endforeach
+         </ul>
+     </section>
++    @if($digest)
++        <p class="mb-4 text-sm text-slate-600">
++            Daily digest ({{ $digest->data['day'] }} UTC): {{ $digest->data['new_applications'] }} new applications.
++        </p>
++    @endif
+     <form method="GET" action="{{ route('employer-job-post.index') }}" class="mb-6 flex flex-wrap items-end gap-3">
+         <input type="hidden" name="company_id" value="{{ $company->id }}">
+         <label class="text-sm">Search
+diff --git a/resources/views/profile/edit.blade.php b/resources/views/profile/edit.blade.php
+index b4a44fa..4d4bb88 100644
+--- a/resources/views/profile/edit.blade.php
++++ b/resources/views/profile/edit.blade.php
+@@ -86,6 +86,16 @@
+                 />
+             </div>
+ 
++            <div>
++                <input type="hidden" name="recruitment_digest_enabled" value="0">
++                <label class="flex items-center gap-2 text-sm">
++                    <input type="checkbox" name="recruitment_digest_enabled" value="1"
++                        @checked(old('recruitment_digest_enabled', $user->recruitment_digest_enabled))>
++                    Daily recruitment digest in my company dashboard
++                </label>
++                @error('recruitment_digest_enabled') <p class="text-red-600 text-sm">{{ $message }}</p> @enderror
++            </div>
++
+             <x-label for="current_password">
+                 Current password
+             </x-label>
+diff --git a/routes/console.php b/routes/console.php
+index 9c3a03f..0b5a77b 100644
+--- a/routes/console.php
++++ b/routes/console.php
+@@ -9,7 +9,16 @@ Artisan::command('inspire', function () {
+ })->purpose('Display an inspiring quote');
+ 
+ 
+-// Horizon metrics are the only scheduled task added in Phase 5 Task 4.
++// Scheduler mutexes must be on a shared, non-evictable store, not the
++// business cache instance. Database is the default; redis_coordination is optional.
++Schedule::useCache(config('recruitment.coordination_store'));
++
++if (config('recruitment.scheduler_enabled')) {
++    Schedule::command('jobs:expire')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10);
++    Schedule::command('jobs:dispatch-digests')->dailyAt('08:00')->timezone('UTC')->onOneServer()->withoutOverlapping(60);
++    Schedule::command('jobs:cleanup-reports')->dailyAt('03:00')->timezone('UTC')->onOneServer()->withoutOverlapping(120);
++}
++
+ if (config('queue.default') === 'redis') {
+     Schedule::command('horizon:snapshot')->everyFiveMinutes()
+         ->withoutOverlapping(4)->onOneServer();
+diff --git a/tests/Feature/RecruitmentRedisQueueTest.php b/tests/Feature/RecruitmentRedisQueueTest.php
+index e8f9413..e919fd0 100644
+--- a/tests/Feature/RecruitmentRedisQueueTest.php
++++ b/tests/Feature/RecruitmentRedisQueueTest.php
+@@ -7,12 +7,16 @@ use App\Jobs\SendApplicationConfirmation;
+ use App\Mail\ApplicationConfirmationMail;
+ use App\Models\Employer;
+ use App\Models\Job;
++use App\Notifications\DailyRecruitmentDigest;
++use App\Notifications\RecruitmentReportReady;
+ use App\Models\RecruitmentReport;
+ use App\Models\User;
+ use App\Services\CompanyRecruitmentQueries;
+ use App\Services\RecruitmentCache;
+ use Illuminate\Http\UploadedFile;
+ use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Bus;
+ use Illuminate\Support\Facades\Cache;
+ use Illuminate\Support\Facades\Mail;
+ use Illuminate\Support\Facades\Queue;
+@@ -144,6 +148,32 @@ class RecruitmentRedisQueueTest extends TestCase
+         ]));
+     }
+ 
++    public function test_real_redis_digest_and_report_batch_chain(): void
++    {
++        config([
++            'queue.batching.database' => 'sqlite',
++            'recruitment.coordination_store' => 'database',
++        ]);
++        $owner = User::factory()->create();
++        $owner->forceFill(['recruitment_digest_enabled' => true])->saveOrFail();
++        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
++        $this->assertSame(0, Artisan::call('jobs:dispatch-digests'));
++        $this->assertSame(0, Artisan::call('jobs:dispatch-digests'));
++        $this->assertSame(1, Queue::connection('redis')->size('notifications'));
++        $this->work('notifications');
++        $this->assertSame(DailyRecruitmentDigest::class, $owner->notifications()->sole()->type);
++        $this->assertSame(0, Artisan::call('jobs:batch-reports', [
++            '--actor-id' => $owner->id, '--company-id' => [$job->company_id],
++        ]));
++        $batchId = DB::table('job_batches')->sole()->id;
++        $this->work('reports');
++        $this->work('reports');
++        $this->assertSame(0, Bus::findBatch($batchId)->pendingJobs);
++        $this->assertSame('completed', RecruitmentReport::sole()->status);
++        $this->assertSame(1, $owner->notifications()->where('type', RecruitmentReportReady::class)->count());
++        $this->assertSame(0, Queue::connection('redis')->size('reports'));
++    }
++
+     public function test_real_redis_cache_tags_locks_and_invalidation(): void
+     {
+         config(['recruitment_cache.enabled' => true]);
+diff --git a/tests/Feature/RecruitmentSchedulingTest.php b/tests/Feature/RecruitmentSchedulingTest.php
+new file mode 100644
+index 0000000..3bc96a2
+--- /dev/null
++++ b/tests/Feature/RecruitmentSchedulingTest.php
+@@ -0,0 +1,205 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Actions\JobLifecycle;
++use App\Enums\JobStatus;
++use App\Events\JobExpired;
++use App\Jobs\GenerateRecruitmentReport;
++use App\Jobs\SendRecruitmentDigest;
++use App\Models\Employer;
++use App\Models\Job;
++use App\Models\JobApplication;
++use App\Models\RecruitmentReport;
++use App\Models\User;
++use App\Notifications\DailyRecruitmentDigest;
++use App\Notifications\RecruitmentReportReady;
++use App\Services\CompanyRecruitmentQueries;
++use App\Services\RecruitmentNotificationDelivery;
++use Illuminate\Foundation\Testing\DatabaseMigrations;
++use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\Bus;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Event;
++use Illuminate\Support\Facades\Storage;
++use Illuminate\Support\Str;
++use RuntimeException;
++use Tests\TestCase;
++
++class RecruitmentSchedulingTest extends TestCase
++{
++    use DatabaseMigrations;
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++        config([
++            'queue.default' => 'database',
++            'queue.batching.database' => config('database.default'),
++            'queue.failed.database' => config('database.default'),
++            'queue.connections.database.after_commit' => true,
++            'cache.default' => 'database',
++            'recruitment.coordination_store' => 'database',
++        ]);
++        Storage::fake('private');
++    }
++
++    private function job(User $owner, array $attributes = []): Job
++    {
++        return Job::factory()->for(Employer::factory()->for($owner))->create($attributes);
++    }
++
++    private function work(string $queue): void
++    {
++        $this->assertSame(0, Artisan::call('queue:work', [
++            'connection' => 'database', '--queue' => $queue, '--once' => true, '--sleep' => 0,
++            '--timeout' => 75, '--tries' => 5,
++        ]));
++    }
++
++    public function test_expiry_waits_for_commit_and_is_idempotent(): void
++    {
++        $job = $this->job(User::factory()->create(), [
++            'published_at' => now()->subDays(2), 'expires_at' => now()->subDay(),
++        ]);
++        $future = $this->job(User::factory()->create(), ['expires_at' => now()->addDay()]);
++        $count = 0;
++        Event::listen(JobExpired::class, function () use (&$count) {
++            $this->assertSame(0, DB::transactionLevel());
++            $count++;
++        });
++        DB::beginTransaction();
++        try {
++            $this->assertTrue(app(JobLifecycle::class)->expire($job->id));
++            $this->assertSame(0, $count);
++        } finally {
++            DB::rollBack();
++        }
++        $this->assertSame(JobStatus::Published, $job->fresh()->status);
++        $this->assertFalse(Job::publiclyVisible()->whereKey($job->id)->exists());
++        $this->artisan('jobs:expire')->assertSuccessful();
++        $this->artisan('jobs:expire')->assertSuccessful();
++        $this->assertSame(JobStatus::Expired, $job->fresh()->status);
++        $this->assertSame(JobStatus::Published, $future->fresh()->status);
++        $this->assertSame(1, $count);
++    }
++
++    public function test_digest_worker_deduplicates_and_checks_revocation_and_preferences(): void
++    {
++        $owner = User::factory()->create();
++        $job = $this->job($owner);
++        $company = $job->company()->firstOrFail();
++        $other = User::factory()->create();
++        $foreign = $this->job(User::factory()->create());
++        $company->users()->attach($other->id, ['role' => 'recruiter', 'status' => 'active']);
++        foreach ([$owner, $other] as $user) {
++            $user->forceFill(['recruitment_digest_enabled' => true])->saveOrFail();
++        }
++        $day = now('UTC')->subDay()->toDateString();
++        JobApplication::factory()->for($job)->create(['created_at' => $day.' 12:00:00']);
++        JobApplication::factory()->for($foreign)->count(2)->create(['created_at' => $day.' 12:00:00']);
++        $this->artisan('jobs:dispatch-digests', ['--date' => $day])->assertSuccessful();
++        $this->artisan('jobs:dispatch-digests', ['--date' => $day])->assertSuccessful();
++        $this->assertDatabaseCount('jobs', 2);
++        $company->memberships()->where('user_id', $other->id)->update(['status' => 'suspended']);
++        $this->work('notifications');
++        $this->work('notifications');
++        $this->assertFalse($other->notifications()->exists());
++        $digest = $owner->notifications()->sole();
++        $this->assertSame(DailyRecruitmentDigest::class, $digest->type);
++        $this->assertSame(1, $digest->data['new_applications']);
++        // Replay after unique middleware releases its lock: stable DB key wins.
++        $this->artisan('jobs:dispatch-digests', ['--date' => $day])->assertSuccessful();
++        $this->work('notifications');
++        $this->assertCount(1, $owner->notifications()->get());
++
++        $owner->forceFill(['recruitment_digest_enabled' => false])->saveOrFail();
++        $newDay = now('UTC')->subDays(2)->toDateString();
++        (new SendRecruitmentDigest($company->id, $owner->id, $newDay))->handle(app(RecruitmentNotificationDelivery::class));
++        $this->assertCount(1, $owner->notifications()->get());
++        $this->assertDatabaseCount('failed_jobs', 0);
++    }
++
++    public function test_preference_is_always_self_scoped_and_optional_for_existing_clients(): void
++    {
++        $owner = User::factory()->create();
++        $other = User::factory()->create();
++        $payload = ['name' => $owner->name, 'email' => $owner->email];
++        $this->actingAs($owner)->patch(route('profile.update'), $payload + [
++            'recruitment_digest_enabled' => '1', 'user_id' => $other->id,
++        ])->assertRedirect()->assertSessionHasNoErrors();
++        $this->assertTrue($owner->fresh()->recruitment_digest_enabled);
++        $this->assertFalse($other->fresh()->recruitment_digest_enabled);
++        $this->patch(route('profile.update'), $payload)->assertRedirect()->assertSessionHasNoErrors();
++        $this->assertTrue($owner->fresh()->recruitment_digest_enabled);
++        $this->patch(route('profile.update'), $payload + ['recruitment_digest_enabled' => '0'])
++            ->assertRedirect()->assertSessionHasNoErrors();
++        $this->assertFalse($owner->fresh()->recruitment_digest_enabled);
++    }
++
++    public function test_batch_denies_foreign_company_and_runs_chains_with_retry(): void
++    {
++        $owner = User::factory()->create();
++        $first = $this->job($owner);
++        $second = $this->job(User::factory()->create());
++        $company = $second->company()->firstOrFail();
++        $options = ['--actor-id' => $owner->id, '--company-id' => [$first->company_id, $second->company_id]];
++        $this->artisan('jobs:batch-reports', $options)->assertFailed();
++        $this->assertDatabaseCount('recruitment_reports', 0);
++        $company->users()->attach($owner->id, ['role' => 'recruiter', 'status' => 'active']);
++        $this->artisan('jobs:batch-reports', $options)->assertSuccessful();
++        $batch = DB::table('job_batches')->sole();
++        $this->assertSame(4, (int) $batch->total_jobs);
++        $this->assertDatabaseCount('jobs', 2);
++
++        $this->mock(CompanyRecruitmentQueries::class)->shouldReceive('companyCounts')->once()
++            ->andThrow(new RuntimeException('Simulated transient failure'));
++        $this->work('reports');
++        $this->app->forgetInstance(CompanyRecruitmentQueries::class);
++        $this->assertDatabaseCount('failed_jobs', 0);
++        DB::table('jobs')->update(['available_at' => now()->timestamp]);
++        for ($i = 0; $i < 4; $i++) {
++            $this->work('reports');
++        }
++        $this->assertDatabaseCount('jobs', 0);
++        $this->assertSame(0, Bus::findBatch($batch->id)->pendingJobs);
++        $this->assertSame(2, RecruitmentReport::where('status', 'completed')->count());
++        $this->assertSame(2, $owner->notifications()->where('type', RecruitmentReportReady::class)->count());
++        $this->assertDatabaseCount('failed_jobs', 0);
++    }
++
++    public function test_cleanup_removes_only_expired_and_abandoned_reports_and_replay_cannot_restore_them(): void
++    {
++        $owner = User::factory()->create();
++        $job = $this->job($owner);
++        $make = fn (array $attributes) => RecruitmentReport::forceCreate([
++            'company_id' => $job->company_id, 'requested_by' => $owner->id, ...$attributes,
++        ]);
++        $old = $make(['status' => 'completed', 'completed_at' => now()->subDays(8)]);
++        $recent = $make(['status' => 'completed', 'completed_at' => now()->subDay()]);
++        $active = $make(['status' => 'processing', 'run_token' => (string) Str::uuid()]);
++        $oldPath = "reports/recruitment/{$old->id}/".Str::uuid().'.csv';
++        $recentPath = "reports/recruitment/{$recent->id}/".Str::uuid().'.csv';
++        $activePath = "reports/recruitment/{$active->id}/{$active->run_token}.csv";
++        $orphan = "reports/recruitment/{$active->id}/".Str::uuid().'.csv';
++        $cv = 'cvs/keep.pdf';
++        $old->forceFill(['path' => $oldPath])->saveOrFail();
++        $recent->forceFill(['path' => $recentPath])->saveOrFail();
++        $disk = Storage::disk('private');
++        foreach ([$oldPath, $recentPath, $activePath, $orphan, $cv] as $path) {
++            $disk->put($path, 'fixture');
++            touch($disk->path($path), now()->subDays(2)->timestamp);
++        }
++        clearstatcache();
++        $this->artisan('jobs:cleanup-reports')->assertSuccessful();
++        $this->artisan('jobs:cleanup-reports')->assertSuccessful();
++        $this->assertSame('expired', $old->fresh()->status);
++        $this->assertNull($old->fresh()->path);
++        $disk->assertMissing([$oldPath, $orphan]);
++        $disk->assertExists([$recentPath, $activePath, $cv]);
++        $this->actingAs($owner)->get(route('recruitment-reports.download', $old))->assertNotFound();
++        GenerateRecruitmentReport::dispatch($old->id)->onQueue('reports');
++        $this->work('reports');
++        $this->assertSame('expired', $old->fresh()->status);
++    }
++}

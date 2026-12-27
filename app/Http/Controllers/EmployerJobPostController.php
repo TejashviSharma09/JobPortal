@@ -37,7 +37,12 @@ class EmployerJobPostController extends Controller
         $jobs = $queries->jobs($request->user(), $company, 5, $filters)->appends(['company_id' => $company->id]);
         $counts = $queries->cachedCompanyCounts($request->user(), $company);
 
-        return view('employer_job_post.index', compact('jobs', 'company', 'counts', 'filters'));
+        $digest = $request->user()->recruitment_digest_enabled
+            ? $request->user()->notifications()->where('type', \App\Notifications\DailyRecruitmentDigest::class)
+                ->where('data->company_id', $company->id)->orderByDesc('data->day')->latest()->first()
+            : null;
+
+        return view('employer_job_post.index', compact('jobs', 'company', 'counts', 'filters', 'digest'));
     }
 
     public function applications(Job $job, Request $request, CompanyRecruitmentQueries $queries)

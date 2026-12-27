@@ -21,7 +21,12 @@ class RecruitmentNotificationDelivery
     public function database(User $recipient, Notification $notification, int $applicationId): void
     {
         // Stable primary key for the logical effect, independent of job attempts.
-        $notification->id = $this->key($applicationId, $recipient->id, $notification::class);
+        $this->databaseWithKey($recipient, $notification, $this->key($applicationId, $recipient->id, $notification::class));
+    }
+
+    public function databaseWithKey(User $recipient, Notification $notification, string $key): void
+    {
+        $notification->id = $key;
         if ($recipient->notifications()->whereKey($notification->id)->exists()) {
             return;
         }

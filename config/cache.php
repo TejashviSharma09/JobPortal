@@ -78,6 +78,13 @@ return [
             'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', 'queue_locks'),
         ],
 
+        // Both mutex values and locks live on the non-evictable queue-lock DB.
+        'redis_coordination' => [
+            'driver' => 'redis',
+            'connection' => 'queue_locks',
+            'lock_connection' => 'queue_locks',
+        ],
+
         'dynamodb' => [
             'driver' => 'dynamodb',
             'key' => env('AWS_ACCESS_KEY_ID'),

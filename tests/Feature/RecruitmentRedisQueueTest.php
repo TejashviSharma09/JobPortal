@@ -7,12 +7,16 @@ use App\Jobs\SendApplicationConfirmation;
 use App\Mail\ApplicationConfirmationMail;
 use App\Models\Employer;
 use App\Models\Job;
+use App\Notifications\DailyRecruitmentDigest;
+use App\Notifications\RecruitmentReportReady;
 use App\Models\RecruitmentReport;
 use App\Models\User;
 use App\Services\CompanyRecruitmentQueries;
 use App\Services\RecruitmentCache;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
@@ -142,6 +146,32 @@ class RecruitmentRedisQueueTest extends TestCase
             'connection' => 'redis', '--queue' => $queue, '--once' => true,
             '--sleep' => 0, '--timeout' => 75, '--tries' => 5,
         ]));
+    }
+
+    public function test_real_redis_digest_and_report_batch_chain(): void
+    {
+        config([
+            'queue.batching.database' => 'sqlite',
+            'recruitment.coordination_store' => 'database',
+        ]);
+        $owner = User::factory()->create();
+        $owner->forceFill(['recruitment_digest_enabled' => true])->saveOrFail();
+        $job = Job::factory()->for(Employer::factory()->for($owner))->create();
+        $this->assertSame(0, Artisan::call('jobs:dispatch-digests'));
+        $this->assertSame(0, Artisan::call('jobs:dispatch-digests'));
+        $this->assertSame(1, Queue::connection('redis')->size('notifications'));
+        $this->work('notifications');
+        $this->assertSame(DailyRecruitmentDigest::class, $owner->notifications()->sole()->type);
+        $this->assertSame(0, Artisan::call('jobs:batch-reports', [
+            '--actor-id' => $owner->id, '--company-id' => [$job->company_id],
+        ]));
+        $batchId = DB::table('job_batches')->sole()->id;
+        $this->work('reports');
+        $this->work('reports');
+        $this->assertSame(0, Bus::findBatch($batchId)->pendingJobs);
+        $this->assertSame('completed', RecruitmentReport::sole()->status);
+        $this->assertSame(1, $owner->notifications()->where('type', RecruitmentReportReady::class)->count());
+        $this->assertSame(0, Queue::connection('redis')->size('reports'));
     }
 
     public function test_real_redis_cache_tags_locks_and_invalidation(): void

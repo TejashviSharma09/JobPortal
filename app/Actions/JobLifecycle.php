@@ -5,6 +5,7 @@ namespace App\Actions;
 use App\Enums\JobStatus;
 use App\Events\CommittedEvents;
 use App\Events\JobClosed;
+use App\Events\JobExpired;
 use App\Events\JobPublished;
 use App\Models\Job;
 use App\Models\User;
@@ -60,6 +61,22 @@ class JobLifecycle
 
             return $job;
         });
+    }
+
+    // System-only transition; callers never submit an actor or arbitrary state.
+    public function expire(int $jobId): bool
+    {
+        return DB::transaction(function () use ($jobId) {
+            $job = Job::query()->lockForUpdate()->find($jobId);
+            if (!$job || $job->status !== JobStatus::Published || $job->effectiveStatus(now()) !== JobStatus::Expired) {
+                return false;
+            }
+            $job->status = JobStatus::Expired;
+            $this->save($job);
+            CommittedEvents::dispatch(new JobExpired($job->id, $job->company_id));
+
+            return true;
+        }, 3);
     }
 
     // Caller must already have the job lock and authorization. Restoring an

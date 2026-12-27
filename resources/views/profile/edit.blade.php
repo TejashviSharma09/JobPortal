@@ -86,6 +86,16 @@
                 />
             </div>
 
+            <div>
+                <input type="hidden" name="recruitment_digest_enabled" value="0">
+                <label class="flex items-center gap-2 text-sm">
+                    <input type="checkbox" name="recruitment_digest_enabled" value="1"
+                        @checked(old('recruitment_digest_enabled', $user->recruitment_digest_enabled))>
+                    Daily recruitment digest in my company dashboard
+                </label>
+                @error('recruitment_digest_enabled') <p class="text-red-600 text-sm">{{ $message }}</p> @enderror
+            </div>
+
             <x-label for="current_password">
                 Current password
             </x-label>

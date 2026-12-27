@@ -9,7 +9,16 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 
-// Horizon metrics are the only scheduled task added in Phase 5 Task 4.
+// Scheduler mutexes must be on a shared, non-evictable store, not the
+// business cache instance. Database is the default; redis_coordination is optional.
+Schedule::useCache(config('recruitment.coordination_store'));
+
+if (config('recruitment.scheduler_enabled')) {
+    Schedule::command('jobs:expire')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10);
+    Schedule::command('jobs:dispatch-digests')->dailyAt('08:00')->timezone('UTC')->onOneServer()->withoutOverlapping(60);
+    Schedule::command('jobs:cleanup-reports')->dailyAt('03:00')->timezone('UTC')->onOneServer()->withoutOverlapping(120);
+}
+
 if (config('queue.default') === 'redis') {
     Schedule::command('horizon:snapshot')->everyFiveMinutes()
         ->withoutOverlapping(4)->onOneServer();
