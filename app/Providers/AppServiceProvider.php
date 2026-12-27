@@ -43,6 +43,9 @@ class AppServiceProvider extends ServiceProvider
             $user->hasVerifiedEmail() && User::query()->whereKey($user->id)
                 ->where('is_platform_admin', true)->whereNotNull('email_verified_at')->exists());
 
+        RateLimiter::for('public-api', fn (Request $request) =>
+            Limit::perMinute(60)->by('public-api:'.$request->ip()));
+
         RateLimiter::for("login", function(Request $request) {
                 $email = $request->input("email"); 
 

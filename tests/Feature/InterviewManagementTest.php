@@ -89,9 +89,17 @@ class InterviewManagementTest extends TestCase
         Event::assertDispatched(ApplicationStatusChanged::class);
         $this->postJson(route('interviews.store', $application), $this->slot())->assertUnprocessable();
 
-        $this->actingAs($application->user)->get(route('interviews.show', $application))->assertOk()
-            ->assertSee('2027-01-02 16:00 +05:30')->assertSee('Room A')->assertDontSee('Reschedule interview');
-        $this->get(route('interviews.index'))->assertOk()->assertSee('2027-01-02 16:00 +05:30');
+        $this->actingAs($application->user)
+            ->get(route('interviews.show', $application))
+            ->assertOk()
+            ->assertSee('2 Jan 2027, 16:00 +05:30 (Asia/Kolkata)')
+            ->assertSee('2 Jan 2027, 16:30 +05:30 (Asia/Kolkata)')
+            ->assertSee('Room A')
+            ->assertDontSee('Reschedule interview');
+
+        $this->get(route('interviews.index'))
+            ->assertOk()
+            ->assertSee('2 Jan 2027, 16:00 +05:30 (Asia/Kolkata)');
     }
 
     public function test_utc_offsets_dst_nonexistent_times_and_past_times_are_validated(): void
