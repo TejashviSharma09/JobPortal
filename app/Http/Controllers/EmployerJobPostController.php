@@ -12,6 +12,7 @@ use App\Models\Job;
 use App\Models\Location;
 use App\Models\Company;
 use App\Services\CompanyRecruitmentQueries;
+use App\Services\RecruitmentCache;
  use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -34,7 +35,7 @@ class EmployerJobPostController extends Controller
             'archive' => ['nullable', Rule::in(['all', 'active', 'archived'])],
         ]);
         $jobs = $queries->jobs($request->user(), $company, 5, $filters)->appends(['company_id' => $company->id]);
-        $counts = $queries->companyCounts($request->user(), $company);
+        $counts = $queries->cachedCompanyCounts($request->user(), $company);
 
         return view('employer_job_post.index', compact('jobs', 'company', 'counts', 'filters'));
     }
@@ -76,6 +77,8 @@ class EmployerJobPostController extends Controller
             $job = $company->jobs()->make();
             $job->creator()->associate($request->user());
             $this->saveDetails($job, $request);
+            $companyId = (int) $company->id;
+            DB::afterCommit(fn () => app(RecruitmentCache::class)->invalidate('company:counts:'.$companyId));
         });
 
         return redirect()->route('employer-job-post.index', ['company_id' => $company->id])

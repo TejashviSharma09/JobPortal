@@ -69,6 +69,23 @@ class CompanyRecruitmentQueries
     {
         Gate::forUser($actor)->authorize('viewRecruitment', $company);
 
+        return $this->loadCounts($company);
+    }
+
+    public function cachedCompanyCounts(User $actor, Company $company): array
+    {
+        // Authorization is always live, including on a cache hit.
+        Gate::forUser($actor)->authorize('viewRecruitment', $company);
+
+        return app(RecruitmentCache::class)->remember(
+            'company:counts:'.$company->id,
+            config('recruitment_cache.counts_ttl'),
+            fn () => $this->loadCounts($company),
+        );
+    }
+
+    private function loadCounts(Company $company): array
+    {
         $byStatus = $company->jobApplications()
             ->selectRaw('job_applications.status, COUNT(*) AS total')
             ->groupBy('job_applications.status')->pluck('total', 'status');

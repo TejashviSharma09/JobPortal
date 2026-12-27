@@ -10,6 +10,7 @@ use App\Models\Job;
 use App\Models\RecruitmentReport;
 use App\Models\User;
 use App\Services\CompanyRecruitmentQueries;
+use App\Services\RecruitmentCache;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -141,6 +142,26 @@ class RecruitmentRedisQueueTest extends TestCase
             'connection' => 'redis', '--queue' => $queue, '--once' => true,
             '--sleep' => 0, '--timeout' => 75, '--tries' => 5,
         ]));
+    }
+
+    public function test_real_redis_cache_tags_locks_and_invalidation(): void
+    {
+        config(['recruitment_cache.enabled' => true]);
+        $cache = app(RecruitmentCache::class);
+        $scope = 'integration';
+        $loads = 0;
+        $load = function () use (&$loads) { return [++$loads]; };
+        try {
+            $this->assertSame([1], $cache->remember($scope, 5, $load));
+            $this->assertSame([1], $cache->remember($scope, 5, $load));
+            $cache->invalidate($scope);
+            $this->assertSame([2], $cache->remember($scope, 5, $load));
+            $this->assertSame(1, $cache->stats()['hits']);
+        } finally {
+            $store = Cache::store('redis');
+            $store->tags(['recruitment:v1:'.$scope])->flush();
+            $store->forget('recruitment:v1:'.$scope.':generation');
+        }
     }
 
     public function test_real_redis_worker_processes_notification_and_report_with_replay(): void
