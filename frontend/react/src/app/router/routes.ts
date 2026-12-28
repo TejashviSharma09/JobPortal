@@ -1,5 +1,5 @@
 import { redirect, type RouteObject } from 'react-router'
-import { SiteLayout } from '@/layouts/SiteLayout'
+import { SeoLayout } from '@/features/seo/SeoLayout'
 import { AuthLayout } from '@/layouts/AuthLayout'
 import { DashboardLayout } from '@/layouts/DashboardLayout'
 import { JobsLayout } from '@/features/jobs/pages/JobsLayout'
@@ -10,7 +10,7 @@ import { paths } from './paths'
 export const appRoutes: RouteObject[] = [
   {
     path: '/',
-    Component: SiteLayout,
+    Component: SeoLayout,
     ErrorBoundary: RouteErrorBoundary,
     HydrateFallback: RouteLoading,
     children: [
@@ -37,6 +37,22 @@ export const appRoutes: RouteObject[] = [
             },
           },
         ],
+      },
+      {
+        path: 'hi/jobs',
+        Component: JobsLayout,
+        children: [
+          {
+            index: true,
+            lazy: async () => ({
+              Component: (await import('@/features/jobs/pages/JobExplorerPage')).JobExplorerPage,
+            }),
+          },
+        ],
+      },
+      {
+        path: 'jobs/:jobId/:slug',
+        loader: ({ params }) => redirect('/jobs/' + params.jobId),
       },
       {
         Component: AuthLayout,

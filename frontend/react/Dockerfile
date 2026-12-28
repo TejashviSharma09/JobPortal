@@ -18,5 +18,5 @@ RUN npm run build
 FROM nginxinc/nginx-unprivileged:stable-alpine
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
-ENV LARAVEL_UPSTREAM=http://127.0.0.1:8000 LARAVEL_HOST=localhost
+ENV LARAVEL_UPSTREAM=http://127.0.0.1:8000 LARAVEL_HOST=localhost SEO_EDGE_INDEXABLE=false
 EXPOSE 8080

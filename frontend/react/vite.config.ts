@@ -9,8 +9,14 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss()],
     resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
     build: {
+      cssCodeSplit: false,
       rollupOptions: {
         output: {
+          entryFileNames: 'assets/app.js',
+          assetFileNames: (asset) =>
+            asset.names.some((name) => name.endsWith('.css'))
+              ? 'assets/app.css'
+              : 'assets/[name]-[hash][extname]',
           manualChunks(id) {
             if (id.includes('/node_modules/')) {
               if (/\/node_modules\/(react|react-dom|react-router|scheduler)\//.test(id))

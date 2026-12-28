@@ -1,3 +1,11 @@
+# Use original request URI even after the SPA's internal index.html redirect.
+map "${SEO_EDGE_INDEXABLE}:$request_uri" $edge_robots {
+    default "noindex, nofollow";
+    ~^true:/(jobs|companies)(/|\?|$) "";
+    ~^true:/hi/jobs(\?|$) "";
+    ~^true:/(robots\.txt|sitemap[^/]*\.xml)(\?|$) "";
+}
+
 server {
     listen 8080;
     server_name _;
@@ -6,6 +14,7 @@ server {
     client_max_body_size 8m;
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Robots-Tag $edge_robots always;
 
     location ~ ^/(api|sanctum|spa-auth)(/|$)|^/broadcasting/auth$ {
         proxy_pass ${LARAVEL_UPSTREAM};
@@ -18,6 +27,38 @@ server {
         proxy_set_header Connection "";
         proxy_read_timeout 30s;
         proxy_cache off;
+    }
+
+    # Laravel renders the same public data used by the React API. Keep the
+    # backend status and headers instead of returning a soft-404 SPA shell.
+    location ~ ^/(jobs(?:/.*)?|companies(?:/.*)?|hi/jobs)(?:/)?$ {
+        rewrite ^/(.*)$ /seo/render/$1 break;
+        proxy_pass ${LARAVEL_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host ${LARAVEL_HOST};
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_cache off;
+    }
+    location ~ ^/(robots\.txt|sitemap(?:-[a-z]+(?:-[0-9]+)?)?\.xml)$ {
+        rewrite ^/(.*)$ /seo/$1 break;
+        proxy_pass ${LARAVEL_UPSTREAM};
+        proxy_set_header Host ${LARAVEL_HOST};
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_cache off;
+    }
+    location = / {
+        return 302 /jobs;
+    }
+    # Stable entry names are required by the backend HTML shell. Revalidate
+    # these two files; lazy chunks retain Vite's immutable hash names.
+    location = /assets/app.js {
+        try_files $uri =404;
+        expires -1;
+    }
+    location = /assets/app.css {
+        try_files $uri =404;
+        expires -1;
     }
 
     location /assets/ {
