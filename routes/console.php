@@ -14,6 +14,12 @@ Artisan::command('inspire', function () {
 Schedule::useCache(config('recruitment.coordination_store'));
 
 if (config('recruitment.scheduler_enabled')) {
+    if (config('recruitment.scheduler_heartbeat')) {
+        // Each scheduler container writes its own marker, never a shared volume.
+        Schedule::call(fn () => touch(sys_get_temp_dir().'/jobportal-scheduler-heartbeat'))
+            ->name('compose:scheduler-heartbeat')->everyMinute();
+    }
+
     Schedule::call(fn () => \Illuminate\Support\Facades\DB::table('api_idempotency_keys')->where('expires_at', '<=', now())->delete())
         ->name('api-idempotency:prune')->hourly()->onOneServer()->withoutOverlapping(10);
     Schedule::command('search:reindex-public-jobs')->daily()->onOneServer()->withoutOverlapping(60);
