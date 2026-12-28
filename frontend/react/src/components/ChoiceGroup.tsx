@@ -1,3 +1,5 @@
+import { Button } from '@/components/ui/button'
+
 interface ChoiceGroupProps<T extends string> {
   label: string
   choices: readonly T[]
@@ -5,15 +7,29 @@ interface ChoiceGroupProps<T extends string> {
   onChange: (value: T) => void
 }
 
-export function ChoiceGroup<T extends string>({ label, choices, value, onChange }: ChoiceGroupProps<T>) {
+export function ChoiceGroup<T extends string>({
+  label,
+  choices,
+  value,
+  onChange,
+}: ChoiceGroupProps<T>) {
   return (
-    <fieldset className="choices">
-      <legend>{label}</legend>
-      {choices.map(choice => (
-        <button key={choice} type="button" className="choice" aria-pressed={choice === value} onClick={() => onChange(choice)}>
-          {choice}
-        </button>
-      ))}
+    <fieldset className="min-w-0 space-y-2">
+      <legend className="text-sm font-medium">{label}</legend>
+      <div className="flex flex-wrap gap-2">
+        {choices.map((choice) => (
+          <Button
+            key={choice}
+            type="button"
+            size="sm"
+            variant={choice === value ? 'default' : 'outline'}
+            aria-pressed={choice === value}
+            onClick={() => onChange(choice)}
+          >
+            {choice}
+          </Button>
+        ))}
+      </div>
     </fieldset>
   )
 }

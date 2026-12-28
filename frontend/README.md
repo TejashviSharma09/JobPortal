@@ -41,3 +41,35 @@ Open the local URL printed by Vite (default port 5173 if available). Blade can r
 ## Follow-up
 
 Task 2: feature architecture, Tailwind/shadcn, linting and testing setup. Task 3: React Router. Task 4: typed API adapter to the existing /api/v1 endpoints. Task 5: cookie auth and policy-aware access. Keep the frontend selection at the deployment boundary; use shared API contract tests for parity.
+
+## Task 2 — React project architecture
+
+The React client now has its own Tailwind v4 Vite plugin, CSS design tokens, shadcn/ui registry components, ESLint, Prettier and component tests.
+It preserves the Task 1 demo data and saved-job behavior. Actual API calls, auth and client switching remain later tasks.
+
+Inside `frontend/react/src`:
+- `app/` is composition and (later) routing/providers.
+- `features/jobs/` owns the listing page, domain view model, sample data, pure filtering, job card and local hook. Other features should follow this pattern.
+- `components/ui/` owns transport- and router-agnostic shadcn primitives.
+- `components/` owns reusable composite controls; shared components do not import features.
+- `lib/` owns framework-neutral helpers and client-only Vite environment access.
+- `test/` owns the test setup. Keep feature-specific tests near their feature.
+
+The UI primitives are adapted from the shadcn/ui new-york-v4 registry (see `react/SHADCN-LICENSE.md`). Configuration is in `react/components.json` and design tokens in `react/src/styles.css`. Add future primitives selectively; review resulting diffs and dependency changes. The project uses individual Radix Slot imports for the included components.
+
+From the Laravel repository root:
+```sh
+npm --prefix frontend/react ci
+npm --prefix frontend/react run check
+npm --prefix frontend/react run dev
+```
+
+The optional `frontend/react/.env.example` documents a public app-name setting. Vite and future Next.js need distinct environment adapters; no API secrets are public configuration. Share pure utilities and API types when the second client exists rather than creating a premature package.
+
+## Task 3 — Routing and layouts
+
+React Router data mode defines route topology in `react/src/app/router/routes.ts` and public path helpers in `paths.ts`. Layouts provide shared navigation and outlets. Job detail uses a lazy loader with strict positive numeric ID validation; route boundaries show safe generic errors or not-found views. Search and arrangement live in the URL, with search typing replacing history and filter choices creating history entries. The job demo state is scoped to the jobs layout, surviving list/detail navigation only.
+
+Route map: / redirects to /jobs; /jobs/:jobId shows fixture details; /login and /register are informational placeholders; /candidate, /recruiter and /admin require a matching verified role and render dashboard placeholders. SessionContext defaults to anonymous until Task 5. Tests inject sessions solely to exercise guards. No demo login, localStorage role, query-based bypass, or actual account data is provided. Client guards only control presentation; future loaders and API requests must independently rely on Laravel auth and authorization. The role vocabulary here is a UI placeholder to be mapped to backend memberships and platform permissions in Task 5, not a new backend RBAC model.
+
+Deploy React at the root of a dedicated host for now. The host must return its React index.html for known SPA navigations and unknown browser paths, but must not route /api, /sanctum, auth/OAuth callbacks, webhooks or static asset failures to the SPA. Do not alter the existing Blade Nginx configuration until the deployment task. Next.js can later use its own routing and layouts while retaining the public paths and Laravel API contract.

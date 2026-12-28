@@ -4,7 +4,9 @@ import { useState } from 'react'
 export function useSavedJobs() {
   const [ids, setIds] = useState<readonly number[]>([])
   function toggle(id: number) {
-    setIds(previous => previous.includes(id) ? previous.filter(value => value !== id) : [...previous, id])
+    setIds((previous) =>
+      previous.includes(id) ? previous.filter((value) => value !== id) : [...previous, id],
+    )
   }
   return { ids, toggle }
 }
