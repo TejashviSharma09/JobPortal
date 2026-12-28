@@ -1,0 +1,31 @@
+name: React CI
+on:
+  push:
+    branches: [main]
+    paths: ['frontend/react/**', '.github/workflows/react-ci.yml']
+  pull_request:
+    paths: ['frontend/react/**', '.github/workflows/react-ci.yml']
+permissions:
+  contents: read
+jobs:
+  react:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend/react
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/react/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        with:
+          name: react-build
+          path: frontend/react/dist
+      - run: docker build -t jobportal-react:ci .

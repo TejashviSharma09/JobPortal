@@ -1,9 +1,11 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { renderRouter } from '@/test/renderRouter'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { RouteErrorBoundary, RouteLoading } from './RouteErrorBoundary'
+
+vi.mock('@/features/jobs/api/jobs', () => import('@/test/mockJobs'))
 
 describe('public routes', () => {
   it('redirects root to the job listing', async () => {
@@ -14,7 +16,7 @@ describe('public routes', () => {
 
   it('restores deep-linked search and filter state and navigates to job detail', async () => {
     const user = userEvent.setup()
-    const { router } = renderRouter('/jobs?q=React&arrangement=Remote')
+    const { router } = renderRouter('/jobs?q=React&arrangement=remote')
     const link = await screen.findByRole('link', { name: 'React Developer' })
     expect(screen.queryByRole('link', { name: 'Backend Engineer' })).not.toBeInTheDocument()
     await user.click(link)
@@ -22,23 +24,21 @@ describe('public routes', () => {
       await screen.findByRole('heading', { name: 'React Developer', level: 1 }),
     ).toBeInTheDocument()
     expect(router.state.location.pathname).toBe('/jobs/2')
-    await user.click(screen.getByRole('button', { name: 'Save job' }))
-    await user.click(screen.getByRole('link', { name: 'Back to job listings' }))
+    await user.click(screen.getByRole('link', { name: 'Back to jobs' }))
     expect(await screen.findByRole('searchbox', { name: 'Search jobs' })).toHaveValue('React')
-    expect(screen.getByRole('button', { name: 'Remote' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('status')).toHaveTextContent('1 saved')
+    expect(screen.getByRole('combobox', { name: 'Work arrangement' })).toHaveValue('remote')
   })
 
   it('restores a previous filter with browser back navigation', async () => {
     const user = userEvent.setup()
-    const { router } = renderRouter('/jobs?arrangement=Remote')
+    const { router } = renderRouter('/jobs?arrangement=remote')
     await screen.findByRole('heading', { name: 'Explore jobs' })
-    await user.click(screen.getByRole('button', { name: 'Hybrid' }))
-    expect(router.state.location.search).toContain('arrangement=Hybrid')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Work arrangement' }), 'hybrid')
+    expect(router.state.location.search).toContain('arrangement=hybrid')
     await act(async () => {
       await router.navigate(-1)
     })
-    expect(screen.getByRole('button', { name: 'Remote' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('combobox', { name: 'Work arrangement' })).toHaveValue('remote')
   })
 
   it.each(['/jobs/999', '/jobs/not-a-number', '/unrecognized'])(

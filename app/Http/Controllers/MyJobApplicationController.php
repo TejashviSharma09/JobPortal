@@ -47,6 +47,8 @@ class MyJobApplicationController extends Controller
         $this->authorize('withdraw', $myJobApplication);
         $action->execute($request->user(), $myJobApplication);
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return redirect()->route('my-job-applications.index')->with('success', __('Application withdrawn.'));
     }
 

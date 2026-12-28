@@ -8,6 +8,7 @@ use App\Services\Auth\SessionSecurity;
 use Illuminate\Auth\Events\Attempting;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -19,7 +20,7 @@ class AuthController extends Controller
         return view('auth.create');
     }
 
-    public function store(LoginRequest $request, SessionSecurity $security): RedirectResponse
+    public function store(LoginRequest $request, SessionSecurity $security): RedirectResponse|JsonResponse
     {
         $guard = SessionSecurity::guard();
         $credentials = $request->safe()->only('email', 'password');
@@ -61,27 +62,31 @@ class AuthController extends Controller
         if ($user->twoFactorEnabled()) {
             $security->beginChallenge($request, $user);
 
-            return redirect()->route('two-factor.challenge');
+            return $request->is('spa-auth/*') ? response()->json(['data' => ['two_factor' => true]]) : redirect()->route('two-factor.challenge');
         }
 
         $security->login($request, $user, $remember);
 
-        return redirect()->intended('/');
+        return $request->is('spa-auth/*') ? response()->json(['data' => ['two_factor' => false]]) : redirect()->intended('/');
     }
 
-    public function destroy(Request $request): RedirectResponse
+    public function destroy(Request $request): RedirectResponse|JsonResponse
     {
         SessionSecurity::guard()->logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
-        return redirect('/');
+        return $request->is('spa-auth/*') ? response()->json(['data' => ['authenticated' => false]]) : redirect('/');
     }
 
-    private function invalid(Request $request): RedirectResponse
+    private function invalid(Request $request): RedirectResponse|JsonResponse
     {
         // Preserve the failed-auth event without publishing a raw password.
         event(new Failed('web', SessionSecurity::guard()->getLastAttempted(), $request->only('email')));
+
+        if ($request->is('spa-auth/*')) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['email' => __('Invalid credentials')]);
+        }
 
         return back()->withErrors(['email' => __('Invalid credentials')])
             ->withInput($request->only('email'));

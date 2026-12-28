@@ -6,9 +6,13 @@ export type Session =
   | { status: 'anonymous' }
   | { status: 'loading' }
   | { status: 'unavailable' }
-  | { status: 'authenticated'; roles: readonly Role[] }
+  | { status: 'unverified' }
+  | {
+      status: 'authenticated'
+      roles: readonly Role[]
+      user?: { id: number; name: string; email: string }
+    }
 
-// Task 3 has no session transport. Fail closed until Task 5 replaces this
-// with a verified Laravel session adapter. Never derive roles from storage/URLs.
+// Never derive permissions from browser storage or URLs.
 export const anonymousSession: Session = { status: 'anonymous' }
 export const SessionContext = createContext<Session>(anonymousSession)

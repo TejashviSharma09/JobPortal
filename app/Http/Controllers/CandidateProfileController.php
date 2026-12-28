@@ -44,6 +44,8 @@ class CandidateProfileController extends Controller
             }
         });
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return redirect()->route('candidate-profile.edit')->with('success', __('Candidate profile updated.'));
     }
 }

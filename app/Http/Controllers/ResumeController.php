@@ -55,6 +55,8 @@ class ResumeController extends Controller
             throw $exception;
         }
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return redirect()->route('candidate-profile.edit')->with('success', __('Resume saved privately.'));
     }
 

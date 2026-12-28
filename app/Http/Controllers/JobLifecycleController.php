@@ -17,7 +17,7 @@ class JobLifecycleController extends Controller
     {
         $job = $lifecycle->submit($request->user(), $job);
 
-        return $this->backToJobs($job, __('Job submitted for approval.'));
+        return $request->is('api/v1/spa/*') ? response()->noContent() : $this->backToJobs($job, __('Job submitted for approval.'));
     }
 
     public function publish(PublishJobRequest $request, Job $job, JobLifecycle $lifecycle)
@@ -67,7 +67,7 @@ class JobLifecycleController extends Controller
     {
         $job = $lifecycle->close($request->user(), $job);
 
-        return $this->backToJobs($job, __('Job closed.'));
+        return $request->is('api/v1/spa/*') ? response()->noContent() : $this->backToJobs($job, __('Job closed.'));
     }
 
     private function backToJobs(Job $job, string $message)

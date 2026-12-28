@@ -306,3 +306,10 @@ Route::middleware(["auth", "auth.session"])->group(function() {
                 ->name('avatar.destroy');
         });
 });
+
+Route::prefix('spa-auth')->middleware('guest')->group(function () {
+    Route::post('login', [AuthController::class, 'store'])->middleware('throttle:login');
+    Route::post('register', [RegistrationController::class, 'store'])->middleware('throttle:registration');
+    Route::post('two-factor', [TwoFactorChallengeController::class, 'store'])->middleware('throttle:two-factor-challenge');
+});
+Route::delete('spa-auth/logout', [AuthController::class, 'destroy'])->middleware(['auth', 'auth.session']);

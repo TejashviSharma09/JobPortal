@@ -24,6 +24,7 @@ class TwoFactorChallengeController extends Controller
     {
         $pending = $this->pending($request);
         if (!$pending) {
+            if ($request->is('spa-auth/*')) abort(422, 'Challenge expired');
             return redirect()->route('auth.create');
         }
 
@@ -47,13 +48,14 @@ class TwoFactorChallengeController extends Controller
 
         if (!$user) {
             $request->session()->forget(SessionSecurity::PENDING);
+            if ($request->is('spa-auth/*')) abort(422, 'Challenge expired');
 
             return redirect()->route('auth.create');
         }
 
         $security->login($request, $user, mfaVerified: true);
 
-        return redirect()->intended('/');
+        return $request->is('spa-auth/*') ? response()->json(['data' => ['authenticated' => true]]) : redirect()->intended('/');
     }
 
     private function pending(Request $request): ?array

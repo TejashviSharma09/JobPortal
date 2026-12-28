@@ -8,6 +8,7 @@ use App\Services\Auth\SessionSecurity;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
@@ -22,7 +23,7 @@ class RegistrationController extends Controller
         return view('auth.register');
     }
 
-    public function store(RegisterRequest $request, SessionSecurity $security): RedirectResponse
+    public function store(RegisterRequest $request, SessionSecurity $security): RedirectResponse|JsonResponse
     {
         try {
             // Never accept roles, memberships, verification status or IDs from the request.
@@ -59,10 +60,11 @@ class RegistrationController extends Controller
         } catch (TransportExceptionInterface $exception) {
             report($exception);
 
+            if ($request->is('spa-auth/*')) return response()->json(['data' => ['verification_required' => true, 'email_sent' => false]], 201);
             return redirect()->route('verification.notice')
                 ->with('error', __('Your account was created, but the verification email could not be sent. Please resend it.'));
         }
 
-        return redirect()->route('verification.notice');
+        return $request->is('spa-auth/*') ? response()->json(['data' => ['verification_required' => true, 'email_sent' => true]], 201) : redirect()->route('verification.notice');
     }
 }

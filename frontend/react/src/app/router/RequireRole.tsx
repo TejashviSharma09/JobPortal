@@ -1,5 +1,6 @@
 import { useContext } from 'react'
 import { Link, Navigate, Outlet, useLocation } from 'react-router'
+import { bladeUrl } from '@/lib/env'
 import { paths } from './paths'
 import { SessionContext, type Role } from '@/features/auth/session'
 
@@ -16,6 +17,16 @@ export function RequireRole({ role }: { role: Role }) {
       </section>
     )
   }
+  if (session.status === 'unverified')
+    return (
+      <section>
+        <h1 className="text-2xl font-bold">Verify your email</h1>
+        <p>Use the Blade account page to verify your address.</p>
+        <a className="text-primary underline" href={bladeUrl('/email/verify')}>
+          Verification page
+        </a>
+      </section>
+    )
   if (session.status === 'anonymous') {
     return (
       <Navigate

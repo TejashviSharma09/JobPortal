@@ -28,6 +28,8 @@ class ApplicationStatusController extends Controller
             ApplicationStatus::from($request->validated('status')),
         );
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return redirect()->route('employer-job-post.applications', $jobApplication->job_id)
             ->with('success', __('Application status updated.'));
     }

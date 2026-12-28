@@ -109,6 +109,12 @@ export const appRoutes: RouteObject[] = [
           },
         ],
       },
+      {
+        path: 'companies/:companyId',
+        lazy: async () => ({
+          Component: (await import('@/features/jobs/pages/CompanyPage')).CompanyPage,
+        }),
+      },
       { path: '*', Component: NotFoundPage },
     ],
   },

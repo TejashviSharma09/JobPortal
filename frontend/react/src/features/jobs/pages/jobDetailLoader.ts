@@ -1,12 +1,14 @@
 import type { LoaderFunctionArgs } from 'react-router'
-import { exampleJobs } from '../fixtures'
-
-export function jobDetailLoader({ params }: LoaderFunctionArgs) {
+import { ApiError } from '@/lib/api/client'
+import { detailJob } from '../api/jobs'
+export async function jobDetailLoader({ params, request }: LoaderFunctionArgs) {
   const id = params.jobId
-  if (!id || !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) {
+  if (!id || !/^([1-9][0-9]*)$/.test(id) || !Number.isSafeInteger(Number(id)))
     throw new Response(null, { status: 404 })
+  try {
+    return (await detailJob(Number(id), request.signal)).data
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) throw new Response(null, { status: 404 })
+    throw error
   }
-  const job = exampleJobs.find((item) => item.id === Number(id))
-  if (!job) throw new Response(null, { status: 404 })
-  return job
 }
