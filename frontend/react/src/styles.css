@@ -1,0 +1,20 @@
+:root { font-family: system-ui, sans-serif; color: #16233a; background: #f4f6fa; font-synthesis: none; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+.shell { max-width: 1000px; margin: auto; padding: 32px 20px; }
+.brand { color: #174a97; font-weight: 750; }
+h1 { font-size: clamp(2rem, 5vw, 3rem); margin: 0; letter-spacing: -.04em; }
+header p { max-width: 65ch; color: #48556b; }
+.filters, .card { background: white; padding: 20px; border: 1px solid #dce3ed; border-radius: 14px; }
+.filters { display: grid; gap: 12px; }
+input, button { font: inherit; border: 1px solid #a7b5ca; border-radius: 8px; padding: 10px 14px; }
+input { width: 100%; }
+button { color: #174a97; background: white; cursor: pointer; width: fit-content; }
+button[aria-pressed="true"] { color: white; background: #174a97; border-color: #174a97; }
+button:focus-visible, input:focus-visible { outline: 3px solid #4478c9; outline-offset: 3px; }
+.choices { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.choices legend { margin-bottom: 8px; }
+.results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); gap: 16px; }
+.card h2 { font-size: 1.15rem; margin-bottom: 8px; }
+.card p { color: #48556b; }
+.badge { display: inline-block; color: #174a97; background: #edf3ff; border-radius: 999px; padding: 4px 10px; font-size: .85rem; }
