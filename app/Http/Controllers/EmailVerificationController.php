@@ -40,12 +40,18 @@ class EmailVerificationController extends Controller
             event(new Verified($verified));
         }
 
+        if ($request->session()->pull('spa.verify_email')) return redirect()->away(\App\Services\Auth\SpaFrontend::url('/jobs'));
         return redirect()->intended(route('jobs.index'))->with('success', __('Email verified.'));
     }
 
-    public function send(Request $request): RedirectResponse
+    public function send(Request $request): RedirectResponse|\Illuminate\Http\JsonResponse
     {
+        if ($request->is('spa-auth/*')) {
+            \App\Services\Auth\SpaFrontend::url('/verify-email');
+            $request->session()->put('spa.verify_email', true);
+        }
         if ($request->user()->hasVerifiedEmail()) {
+            if ($request->is('spa-auth/*')) return response()->json(['data' => ['sent' => false]]);
             return redirect()->route('jobs.index');
         }
 
@@ -54,9 +60,11 @@ class EmailVerificationController extends Controller
         } catch (TransportExceptionInterface $exception) {
             report($exception);
 
+            if ($request->is('spa-auth/*')) abort(503);
             return back()->with('error', __('The verification email could not be sent. Please try again later.'));
         }
 
+        if ($request->is('spa-auth/*')) return response()->json(['data' => ['sent' => true]]);
         return back()->with('success', __('A new verification link has been sent.'));
     }
 }

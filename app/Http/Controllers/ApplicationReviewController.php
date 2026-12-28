@@ -32,12 +32,16 @@ class ApplicationReviewController extends Controller
     {
         $action->note($request->user(), $jobApplication, $request->validated('body'));
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('job-applications.review', $jobApplication)->with('success', __('Recruiter note added.'));
     }
 
     public function evaluate(SaveApplicationEvaluationRequest $request, JobApplication $jobApplication, ReviewJobApplication $action)
     {
         $action->evaluate($request->user(), $jobApplication, $request->validated());
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return to_route('job-applications.review', $jobApplication)->with('success', __('Evaluation saved.'));
     }

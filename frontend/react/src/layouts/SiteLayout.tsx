@@ -26,6 +26,7 @@ export function SiteLayout() {
   const qc = useQueryClient()
   const [logoutError, setLogoutError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [localeError, setLocaleError] = useState('')
   async function logout() {
     setBusy(true)
     try {
@@ -51,7 +52,7 @@ export function SiteLayout() {
             <BriefcaseBusiness aria-hidden="true" className="size-5 text-primary" />
             {appName}
           </Link>
-          <nav aria-label="Main navigation" className="flex flex-wrap items-center gap-1">
+          <nav aria-label={t('Main navigation')} className="flex flex-wrap items-center gap-1">
             {links
               .filter(({ label }) => label !== 'login' || session.status !== 'authenticated')
               .map(({ to, label }) => (
@@ -76,19 +77,26 @@ export function SiteLayout() {
                 onChange={(e) => {
                   void i18n.changeLanguage(e.target.value)
                   document.documentElement.lang = e.target.value
+                  localStorage.setItem('jobportal:locale', e.target.value)
+                  setLocaleError('')
+                  void write('post', '/spa-auth/locale', {
+                    locale: e.target.value,
+                    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                  }).catch(() => setLocaleError('Language preference could not be synced.'))
                 }}
               >
-                <option value="en">English</option>
+                <option value="en">{t('English')}</option>
                 <option value="hi">हिन्दी</option>
               </select>
             </label>
             {(session.status === 'authenticated' || session.status === 'unverified') && (
               <Button disabled={busy} variant="outline" onClick={() => void logout()}>
-                Sign out
+                {t('Sign out')}
               </Button>
             )}
           </nav>
-          {logoutError && <p role="alert">{logoutError}</p>}
+          {logoutError && <p role="alert">{t(logoutError)}</p>}
+          {localeError && <p role="alert">{t(localeError)}</p>}
         </div>
       </header>
       <main
@@ -97,7 +105,7 @@ export function SiteLayout() {
       >
         {navigation.state !== 'idle' && (
           <p role="status" className="mb-3 text-sm text-muted-foreground">
-            Loading page…
+            {t('Loading page…')}
           </p>
         )}
         <Outlet />

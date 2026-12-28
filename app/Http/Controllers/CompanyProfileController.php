@@ -41,6 +41,8 @@ class CompanyProfileController extends Controller
             }
         });
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return redirect()->route('company-profile.edit', $company)->with('success', __('Company profile updated.'));
     }
 }

@@ -31,12 +31,16 @@ class JobLifecycleController extends Controller
             $request->validated('review_version'),
         );
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return $this->backToJobs($job, $schedule ? __('Job approved and scheduled.') : __('Job published.'));
     }
 
     public function reject(RejectJobRequest $request, Job $job, JobLifecycle $lifecycle)
     {
         $job = $lifecycle->reject($request->user(), $job, $request->validated('reason'), $request->validated('review_version'));
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return $this->backToJobs($job, __('Job rejected. It can be edited and resubmitted.'));
     }
@@ -45,12 +49,16 @@ class JobLifecycleController extends Controller
     {
         $job = $lifecycle->cancelReview($request->user(), $job, $request->validated('expected_status'), $request->validated('review_version'));
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return $this->backToJobs($job, __('Job returned to draft.'));
     }
 
     public function duplicate(Request $request, Job $job, DuplicateJob $action)
     {
         $copy = $action->execute($request->user(), $job);
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return to_route('employer-job-post.edit', $copy)->with('success', __('Draft copy created.'));
     }

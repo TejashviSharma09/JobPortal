@@ -313,3 +313,21 @@ Route::prefix('spa-auth')->middleware('guest')->group(function () {
     Route::post('two-factor', [TwoFactorChallengeController::class, 'store'])->middleware('throttle:two-factor-challenge');
 });
 Route::delete('spa-auth/logout', [AuthController::class, 'destroy'])->middleware(['auth', 'auth.session']);
+
+Route::prefix('spa-auth')->group(function () {
+    Route::get('providers', fn () => response()->json(['data' => collect(SocialController::PROVIDERS)->filter(fn ($p) => SocialController::available($p))->values()]));
+    Route::post('locale', [\App\Http\Controllers\LocaleController::class, 'update'])->middleware(['auth.session','throttle:20,1']);
+    Route::middleware('guest')->group(function () {
+        Route::post('social/{provider}/login', [SocialController::class, 'login'])->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->block(30,10);
+        Route::post('social/{provider}/signup', [SocialController::class, 'signup'])->whereIn('provider', SocialController::PROVIDERS)->middleware('throttle:social')->block(30,10);
+        Route::get('social-signup', [SocialSignupController::class, 'email']);
+        Route::post('social-signup/email', [SocialSignupController::class, 'send'])->middleware('throttle:social-email')->block(30,10);
+        Route::post('social-signup/finish', [SocialSignupController::class, 'store'])->middleware('throttle:registration')->block(30,10);
+        Route::post('forgot-password', [PasswordResetController::class, 'email'])->middleware('throttle:password-email');
+        Route::post('reset-password', [PasswordResetController::class, 'update'])->middleware('throttle:password-reset');
+    });
+    Route::middleware(['auth','auth.session'])->group(function () {
+        Route::post('confirm-password', [ConfirmPasswordController::class, 'store'])->middleware('throttle:password-confirmation');
+        Route::post('verify-email', [EmailVerificationController::class, 'send'])->middleware('throttle:verification-resend');
+    });
+});

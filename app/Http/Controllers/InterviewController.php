@@ -71,12 +71,16 @@ class InterviewController extends Controller
     {
         $action->cancel($request->user(), $jobApplication, $interview, (int) $request->validated('revision'), $request->validated('reason'));
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('interviews.show', $jobApplication)->with('success', __('Interview cancelled.'));
     }
 
     public function complete(InterviewOutcomeRequest $request, JobApplication $jobApplication, int $interview, ManageInterview $action)
     {
         $action->complete($request->user(), $jobApplication, $interview, (int) $request->validated('revision'), (int) $request->validated('rating'), $request->validated('feedback'));
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return to_route('interviews.show', $jobApplication)->with('success', __('Interview feedback recorded.'));
     }
@@ -88,6 +92,8 @@ class InterviewController extends Controller
             return $request->expectsJson() ? response()->json(['available' => true, 'message' => $message])
                 : to_route('interviews.show', $application)->withInput($request->except('check_only'))->with('success', $message);
         }
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return to_route('interviews.show', $application)->with('success', $message);
     }

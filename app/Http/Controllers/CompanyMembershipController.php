@@ -26,6 +26,8 @@ class CompanyMembershipController extends Controller
     {
         $action->provision($request->user(), $company, $request->validated('email'), MembershipRole::from($request->validated('role')));
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return redirect()->route('company-members.index', $company)->with('success', __('Membership provisioned.'));
     }
 
@@ -35,6 +37,8 @@ class CompanyMembershipController extends Controller
         abort_unless($memberId !== false, 404);
         $action->update($request->user(), $company, $memberId,
             MembershipRole::from($request->validated('role')), MembershipStatus::from($request->validated('status')));
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return redirect()->route('company-members.index', $company)->with('success', __('Membership updated.'));
     }

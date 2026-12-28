@@ -36,6 +36,8 @@ class JobRecommendationController extends Controller
             }
         }, 3);
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('recommendations.index')->with('success', __('Recommendation preference saved.'));
     }
 }

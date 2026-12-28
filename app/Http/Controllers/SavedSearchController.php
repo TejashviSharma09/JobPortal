@@ -40,6 +40,8 @@ class SavedSearchController extends Controller
             ])->saveOrFail();
         }, 3);
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('saved-searches.index')->with('success', __('Search saved.'));
     }
 
@@ -65,6 +67,8 @@ class SavedSearchController extends Controller
             $record->forceFill(['name' => $data['name'], 'alerts_enabled' => $enabled, 'revision' => $record->revision + 1])->saveOrFail();
         }, 3);
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('saved-searches.index')->with('success', __('Search updated.'));
     }
 
@@ -75,6 +79,8 @@ class SavedSearchController extends Controller
             abort_unless($user->hasVerifiedEmail(), 403);
             SavedSearch::where('user_id', $user->id)->whereKey($search)->lockForUpdate()->firstOrFail()->deleteOrFail();
         }, 3);
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return to_route('saved-searches.index')->with('success', __('Search removed.'));
     }

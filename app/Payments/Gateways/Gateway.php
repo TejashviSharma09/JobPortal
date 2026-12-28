@@ -58,6 +58,9 @@ abstract class Gateway implements PaymentGateway
 
     protected function returnUrl(PaymentOrder $order): string
     {
+        if (app()->bound('request') && request()->is('api/v1/spa/*')) {
+            return \App\Services\Auth\SpaFrontend::url('/recruiter/payments/'.$order->id);
+        }
         return rtrim(config('app.url'), '/').route('payments.show', $order->id, false);
     }
 }

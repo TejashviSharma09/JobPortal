@@ -70,3 +70,69 @@ Route::prefix('v1/spa')->name('api.v1.spa.')->middleware([
         Route::patch('notifications/{notification}/read', [$spa, 'readNotification'])->whereUuid('notification');
     });
 });
+
+Route::prefix('v1/spa')->middleware([
+    'auth:sanctum', 'throttle:private-api', EnsureSanctumAccount::class.':profile:read', \App\Http\Middleware\EnsureSpaSession::class,
+])->group(function () {
+    $work = \App\Http\Controllers\Api\V1\SpaWorkflowController::class;
+    Route::get('catalog', [$work, 'catalog']);
+    Route::get('jobs/{job}/manage', [$work, 'manageJob'])->whereNumber('job')->withTrashed();
+    Route::get('candidate/history', [$work, 'candidateHistory']);
+    Route::get('applications/{jobApplication}/history', [$work, 'applicationHistory']);
+    Route::get('saved-searches', [$work, 'savedSearches']);
+    Route::get('recommendations', [$work, 'recommendations']);
+    Route::get('applications/{jobApplication}/review', [$work, 'review']);
+    Route::get('applications/{jobApplication}/interviews', [$work, 'interviews']);
+    Route::get('companies/{company}/manage', [$work, 'company']);
+    Route::get('companies/{company}/members', [$work, 'members']);
+    Route::get('companies/{company}/invitations', [$work, 'invitations']);
+    Route::get('invitations', [$work, 'inbox']);
+    Route::get('resumes/{resume}', [\App\Http\Controllers\ResumeController::class, 'show']);
+    Route::get('applications/{jobApplication}/cv', \App\Http\Controllers\CvDownloadController::class);
+    Route::middleware('throttle:api-write')->group(function () {
+        Route::post('jobs', [\App\Http\Controllers\EmployerJobPostController::class, 'store']);
+        Route::patch('jobs/{employer_job_post}', [\App\Http\Controllers\EmployerJobPostController::class, 'update']);
+        Route::delete('jobs/{employer_job_post}', [\App\Http\Controllers\EmployerJobPostController::class, 'destroy']);
+        Route::patch('jobs/{job}/restore', [\App\Http\Controllers\EmployerJobPostController::class, 'restore'])->withTrashed();
+        Route::patch('jobs/{job}/publish', [\App\Http\Controllers\JobLifecycleController::class, 'publish'])->middleware('throttle:30,1');
+        Route::patch('jobs/{job}/reject', [\App\Http\Controllers\JobLifecycleController::class, 'reject'])->middleware('throttle:30,1');
+        Route::patch('jobs/{job}/cancel-review', [\App\Http\Controllers\JobLifecycleController::class, 'cancel'])->middleware('throttle:30,1');
+        Route::post('jobs/{job}/duplicate', [\App\Http\Controllers\JobLifecycleController::class, 'duplicate'])->withTrashed()->middleware('throttle:15,1');
+        Route::patch('jobs/{job}/bulk-status', [\App\Http\Controllers\ApplicationStatusController::class, 'bulk'])->middleware('throttle:10,1');
+        Route::post('candidate-history/{kind}', [\App\Http\Controllers\CandidateHistoryController::class, 'store'])->whereIn('kind', ['education', 'work']);
+        Route::patch('candidate-history/{kind}/{entry}', [\App\Http\Controllers\CandidateHistoryController::class, 'update'])->whereIn('kind', ['education', 'work'])->whereNumber('entry');
+        Route::delete('candidate-history/{kind}/{entry}', [\App\Http\Controllers\CandidateHistoryController::class, 'destroy'])->whereIn('kind', ['education', 'work'])->whereNumber('entry');
+        Route::post('saved-searches', [\App\Http\Controllers\SavedSearchController::class, 'store'])->middleware('throttle:20,1');
+        Route::patch('saved-searches/{search}', [\App\Http\Controllers\SavedSearchController::class, 'update'])->whereNumber('search');
+        Route::delete('saved-searches/{search}', [\App\Http\Controllers\SavedSearchController::class, 'destroy'])->whereNumber('search');
+        Route::patch('recommendations', [\App\Http\Controllers\JobRecommendationController::class, 'update'])->middleware('throttle:10,1');
+        Route::post('applications/{jobApplication}/notes', [\App\Http\Controllers\ApplicationReviewController::class, 'note']);
+        Route::put('applications/{jobApplication}/evaluation', [\App\Http\Controllers\ApplicationReviewController::class, 'evaluate']);
+        Route::post('applications/{jobApplication}/interviews', [\App\Http\Controllers\InterviewController::class, 'store']);
+        Route::patch('applications/{jobApplication}/interviews/{interview}', [\App\Http\Controllers\InterviewController::class, 'update'])->whereNumber('interview');
+        Route::patch('applications/{jobApplication}/interviews/{interview}/cancel', [\App\Http\Controllers\InterviewController::class, 'cancel'])->whereNumber('interview');
+        Route::patch('applications/{jobApplication}/interviews/{interview}/complete', [\App\Http\Controllers\InterviewController::class, 'complete'])->whereNumber('interview')->name('api.v1.spa.interviews.complete');
+        Route::patch('companies/{company}/manage', [\App\Http\Controllers\CompanyProfileController::class, 'update']);
+        Route::post('companies/{company}/members', [\App\Http\Controllers\CompanyMembershipController::class, 'store']);
+        Route::patch('companies/{company}/members/{member}', [\App\Http\Controllers\CompanyMembershipController::class, 'update'])->whereNumber('member');
+        Route::post('companies/{company}/invitations', [\App\Http\Controllers\CompanyInvitationController::class, 'store'])->middleware('throttle:10,1');
+        Route::delete('companies/{company}/invitations/{invitation}', [\App\Http\Controllers\CompanyInvitationController::class, 'destroy'])->whereNumber('invitation');
+        Route::post('invitations/{invitation}/accept', [\App\Http\Controllers\CompanyInvitationController::class, 'accept'])->whereNumber('invitation');
+    });
+    Route::prefix('admin')->middleware('can:access-platform-admin')->group(function () use ($work) {
+        Route::get('companies', [$work, 'adminCompanies']);
+        Route::get('jobs', [$work, 'adminJobs']);
+        Route::get('reports', [$work, 'adminReports']);
+        Route::get('audit', [$work, 'audit']);
+        Route::patch('companies/{company}/verification', [\App\Http\Controllers\PlatformModerationController::class, 'verify'])->middleware('throttle:30,1');
+        Route::patch('jobs/{job}/hold', [\App\Http\Controllers\PlatformModerationController::class, 'hold'])->withTrashed()->middleware('throttle:30,1');
+        Route::patch('reports/{report}', [\App\Http\Controllers\PlatformModerationController::class, 'resolve'])->middleware('throttle:30,1');
+    });
+    Route::middleware(['password.confirm', 'throttle:20,1'])->group(function () {
+        $payment = \App\Http\Controllers\PaymentController::class;
+        Route::get('jobs/{job}/promotion', [$payment, 'create']);
+        Route::post('jobs/{job}/promotion', [$payment, 'store']);
+        Route::get('payments/{order}', [$payment, 'show'])->whereUuid('order');
+        Route::post('payments/{order}/reconcile', [$payment, 'reconcile'])->whereUuid('order');
+    });
+});

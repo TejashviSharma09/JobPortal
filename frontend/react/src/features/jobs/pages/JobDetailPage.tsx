@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { useContext, useState } from 'react'
 import { Link, useLoaderData, useLocation } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -23,6 +24,8 @@ const applySchema = z.object({
   period: z.enum(['hourly', 'monthly', 'annually']),
 })
 export function JobDetailPage() {
+  const { t } = useTranslation()
+
   const job = useLoaderData<typeof jobDetailLoader>()
   const { search } = useLocation()
   const session = useContext(SessionContext)
@@ -73,7 +76,7 @@ export function JobDetailPage() {
   return (
     <div className="space-y-5">
       <Link to={{ pathname: paths.jobs, search }} className="underline text-primary">
-        Back to jobs
+        {t('Back to jobs')}
       </Link>
       <Card>
         <CardContent className="space-y-4">
@@ -93,39 +96,39 @@ export function JobDetailPage() {
           {session.status === 'authenticated' ? (
             <>
               <Button disabled={save.isPending} onClick={() => save.mutate()}>
-                Save job
+                {t('Save job')}
               </Button>
               <form
                 className="grid gap-3"
                 onSubmit={form.handleSubmit((data) => apply.mutate(data))}
               >
-                <h2 className="font-bold">Apply for job</h2>
+                <h2 className="font-bold">{t('Apply for job')}</h2>
                 <label>
-                  Expected salary
+                  {t('Expected salary')}
                   <Input inputMode="numeric" {...form.register('salary')} />
                 </label>
                 <p className="text-destructive">{form.formState.errors.salary?.message}</p>
                 <label>
-                  Currency
+                  {t('Currency')}
                   <Input maxLength={3} {...form.register('currency')} />
                 </label>
                 <p className="text-destructive">{form.formState.errors.currency?.message}</p>
                 <label>
-                  Period
+                  {t('Period')}
                   <select className="border rounded p-2" {...form.register('period')}>
-                    <option value="hourly">Hourly</option>
-                    <option value="monthly">Monthly</option>
-                    <option value="annually">Annually</option>
+                    <option value="hourly">{t('Hourly')}</option>
+                    <option value="monthly">{t('Monthly')}</option>
+                    <option value="annually">{t('Annually')}</option>
                   </select>
                 </label>
                 <label>
-                  Saved resume
+                  {t('Saved resume')}
                   <select
                     className="border rounded p-2"
                     value={resumeId}
                     onChange={(e) => setResumeId(e.target.value)}
                   >
-                    <option value="">Upload a new PDF</option>
+                    <option value="">{t('Upload a new PDF')}</option>
                     {resumes.data?.data.map((resume) => (
                       <option key={resume.id} value={resume.id}>
                         {resume.name}
@@ -134,7 +137,7 @@ export function JobDetailPage() {
                   </select>
                 </label>
                 <label>
-                  Or upload CV (PDF, maximum 2 MB)
+                  {t('Or upload CV (PDF, maximum 2 MB)')}
                   <Input
                     type="file"
                     accept="application/pdf"
@@ -142,7 +145,9 @@ export function JobDetailPage() {
                     onChange={(e) => setFile(e.target.files?.[0] ?? null)}
                   />
                 </label>
-                <Button disabled={apply.isPending || apply.isSuccess}>Submit application</Button>
+                <Button disabled={apply.isPending || apply.isSuccess}>
+                  {t('Submit application')}
+                </Button>
               </form>
             </>
           ) : (
@@ -151,7 +156,7 @@ export function JobDetailPage() {
               state={{ returnTo: paths.job(job.id) }}
               className="text-primary underline"
             >
-              Sign in to apply or save
+              {t('Sign in to apply or save')}
             </Link>
           )}
           {message && <p role="status">{message}</p>}

@@ -25,6 +25,8 @@ class RegistrationController extends Controller
 
     public function store(RegisterRequest $request, SessionSecurity $security): RedirectResponse|JsonResponse
     {
+        $spa = $request->is('spa-auth/*') && filled(config('spa.frontend_url'));
+        if ($spa) \App\Services\Auth\SpaFrontend::url('/verify-email');
         try {
             // Never accept roles, memberships, verification status or IDs from the request.
             $user = DB::transaction(function () use ($request) {
@@ -54,6 +56,7 @@ class RegistrationController extends Controller
         }
 
         $security->login($request, $user);
+        if ($spa) $request->session()->put('spa.verify_email', true);
 
         try {
             event(new Registered($user));

@@ -16,6 +16,8 @@ class ApplicationStatusController extends Controller
         $expected = array_map(fn ($status) => ApplicationStatus::from($status), $request->validated('applications'));
         $count = $action->bulk($request->user(), $job, $expected, ApplicationStatus::from($request->validated('status')));
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('employer-job-post.applications', $job)->with('success', trans_choice('recruitment.applications_updated', $count, ['count' => \App\Services\Localization::number($count)]));
     }
 

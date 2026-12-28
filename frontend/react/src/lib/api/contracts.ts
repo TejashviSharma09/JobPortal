@@ -59,6 +59,7 @@ export const recruiterApplicationsSchema = paginated(
   z.object({
     id,
     title: text,
+    job_id: id,
     candidate: text,
     status: z.string(),
     transitions: z.array(z.string()),

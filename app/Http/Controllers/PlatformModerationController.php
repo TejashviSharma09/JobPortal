@@ -66,6 +66,8 @@ class PlatformModerationController extends Controller
     {
         $data = $request->validate(['verified' => ['required', 'boolean'], 'revision' => ['required', 'integer', 'between:1,4294967294']]);
         $action->verify($request->user(), $company, $request->boolean('verified'), (int) $data['revision']);
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('platform-admin.companies')->with('success', __('Company verification updated.'));
     }
 
@@ -73,6 +75,8 @@ class PlatformModerationController extends Controller
     {
         $data = $request->validate(['blocked' => ['required', 'boolean'], 'revision' => ['required', 'integer', 'between:1,4294967294'], 'reason' => ['required', 'string', 'max:500']]);
         $action->hold($request->user(), $job, $request->boolean('blocked'), (int) $data['revision'], $data['reason']);
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('platform-admin.job', $job)->with('success', __('Job moderation updated.'));
     }
 
@@ -80,6 +84,8 @@ class PlatformModerationController extends Controller
     {
         $data = $request->validate(['status' => ['required', Rule::in(['resolved', 'dismissed'])], 'resolution' => ['required', 'string', 'max:500']]);
         $action->resolve($request->user(), $report, $data['status'], $data['resolution']);
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('platform-admin.job', $report->job_id)->with('success', __('Report decided.'));
     }
 }

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -7,7 +8,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { paths } from '@/app/router/paths'
-import { bladeUrl } from '@/lib/env'
+import { SocialButtons } from './NativeAuthPages'
 import { ApiError, errorText, write } from '@/lib/api/client'
 import { clearSelection, store } from '@/app/store/store'
 
@@ -23,10 +24,18 @@ const registerSchema = loginSchema
     message: 'Passwords must match',
   })
 export function LoginPage() {
+  const { t } = useTranslation()
+
   const form = useForm({ resolver: zodResolver(loginSchema) })
-  const [challenge, setChallenge] = useState(false)
+  const [challenge, setChallenge] = useState(
+    () => new URLSearchParams(window.location.search).get('mfa') === '1',
+  )
   const [code, setCode] = useState('')
-  const [message, setMessage] = useState('')
+  const [message, setMessage] = useState(() =>
+    new URLSearchParams(window.location.search).get('social') === 'failed'
+      ? 'Social sign-in failed.'
+      : '',
+  )
   const [busy, setBusy] = useState(false)
   const qc = useQueryClient()
   const location = useLocation()
@@ -71,8 +80,8 @@ export function LoginPage() {
   }
   return (
     <div className="space-y-4">
-      <h1 className="text-2xl font-bold">Sign in</h1>
-      {message && <p role="alert">{message}</p>}
+      <h1 className="text-2xl font-bold">{t('Sign in')}</h1>
+      {message && <p role="alert">{t(message)}</p>}
       {challenge ? (
         <form
           className="space-y-3"
@@ -81,7 +90,7 @@ export function LoginPage() {
             void verify()
           }}
         >
-          <label htmlFor="mfa">Security or recovery code</label>
+          <label htmlFor="mfa">{t('Security or recovery code')}</label>
           <Input
             id="mfa"
             value={code}
@@ -90,7 +99,7 @@ export function LoginPage() {
             maxLength={40}
             required
           />
-          <Button disabled={busy}>Verify</Button>
+          <Button disabled={busy}>{t('Verify')}</Button>
           <Button
             type="button"
             variant="outline"
@@ -99,43 +108,41 @@ export function LoginPage() {
               setCode('')
             }}
           >
-            Start again
+            {t('Start again')}
           </Button>
         </form>
       ) : (
         <form className="space-y-3" onSubmit={form.handleSubmit(submit)}>
-          <label htmlFor="email">Email</label>
+          <label htmlFor="email">{t('Email')}</label>
           <Input id="email" type="email" autoComplete="email" {...form.register('email')} />
           <p className="text-destructive">{form.formState.errors.email?.message}</p>
-          <label htmlFor="password">Password</label>
+          <label htmlFor="password">{t('Password')}</label>
           <Input
             id="password"
             type="password"
             autoComplete="current-password"
             {...form.register('password')}
           />
-          <Button disabled={form.formState.isSubmitting}>Sign in</Button>
+          <Button disabled={form.formState.isSubmitting}>{t('Sign in')}</Button>
         </form>
       )}
       <p>
         <Link className="text-primary underline" to={paths.register}>
-          Create account
+          {t('Create account')}
         </Link>
       </p>
       <p>
-        <a className="text-primary underline" href={bladeUrl('/forgot-password')}>
-          Forgot password
-        </a>
+        <Link className="text-primary underline" to="/forgot-password">
+          {t('Forgot password')}
+        </Link>
       </p>
-      <p>
-        <a className="text-primary underline" href={bladeUrl('/auth/create')}>
-          Social sign-in and account recovery (Blade)
-        </a>
-      </p>
+      {!challenge && <SocialButtons purpose="login" />}
     </div>
   )
 }
 export function RegisterPage() {
+  const { t } = useTranslation()
+
   const form = useForm({ resolver: zodResolver(registerSchema) })
   const [message, setMessage] = useState('')
   const [created, setCreated] = useState(false)
@@ -154,19 +161,25 @@ export function RegisterPage() {
   }
   return (
     <div className="space-y-4">
-      <h1 className="text-2xl font-bold">Register</h1>
+      <h1 className="text-2xl font-bold">{t('Register')}</h1>
       {created ? (
         <p>
-          Account created.{' '}
-          <a className="underline" href={bladeUrl('/email/verify')}>
-            Verify your email or resend the message.
-          </a>
+          {t('Account created.')}{' '}
+          <Link className="underline" to="/verify-email">
+            {t('Verify your email or resend the message.')}
+          </Link>
         </p>
       ) : (
         <form className="space-y-3" onSubmit={form.handleSubmit(submit)}>
           {(['name', 'email', 'password', 'password_confirmation'] as const).map((field) => (
             <div key={field}>
-              <label htmlFor={field}>{field.replace('_', ' ')}</label>
+              <label htmlFor={field}>
+                {t(
+                  field === 'password_confirmation'
+                    ? 'Confirm password'
+                    : field[0]?.toUpperCase() + field.slice(1),
+                )}
+              </label>
               <Input
                 id={field}
                 type={
@@ -177,12 +190,13 @@ export function RegisterPage() {
               <p className="text-destructive">{form.formState.errors[field]?.message}</p>
             </div>
           ))}
-          {message && <p role="alert">{message}</p>}
-          <Button disabled={form.formState.isSubmitting}>Register</Button>
+          {message && <p role="alert">{t(message)}</p>}
+          <Button disabled={form.formState.isSubmitting}>{t('Register')}</Button>
         </form>
       )}
+      {!created && <SocialButtons purpose="signup" />}
       <Link className="text-primary underline" to={paths.login}>
-        Back to sign in
+        {t('Back to sign in')}
       </Link>
     </div>
   )

@@ -28,6 +28,7 @@ class LocaleController extends Controller
         $request->session()->put(['locale' => $data['locale'], 'display_timezone' => $data['timezone']]);
 
         // Explicit same-origin landing page avoids open redirects from Referer.
+        if ($request->is('spa-auth/*')) return response()->noContent();
         return to_route('jobs.index');
     }
 }

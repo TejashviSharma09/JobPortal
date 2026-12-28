@@ -96,6 +96,8 @@ class EmployerJobPostController extends Controller
             DB::afterCommit(fn () => app(RecruitmentCache::class)->invalidate('company:counts:'.$companyId));
         });
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return redirect()->route('employer-job-post.index', ['company_id' => $company->id])
             ->with('success', __('Draft job created. Submit for review or publish if authorized.'));
     }
@@ -129,6 +131,8 @@ class EmployerJobPostController extends Controller
             \App\Services\AuditTrail::record($actor, $job->company_id, 'job.updated', 'job', $job->id);
         });
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
             ->with('success', __('Job updated successfully.'));
     }
@@ -148,6 +152,8 @@ class EmployerJobPostController extends Controller
             }
             \App\Services\AuditTrail::record($actor, $job->company_id, 'job.restored', 'job', $job->id);
         }, 3);
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return redirect()->route('employer-job-post.index', ['company_id' => $job->company_id])
             ->with('success', __('Job restored.'));
@@ -176,6 +182,8 @@ class EmployerJobPostController extends Controller
             }
             \App\Services\AuditTrail::record($actor, $job->company_id, 'job.archived', 'job', $job->id);
         }, 3);
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return redirect()->route('employer-job-post.index', ['company_id' => $employerJobPost->company_id])
             ->with('success', __('Job archived.'));

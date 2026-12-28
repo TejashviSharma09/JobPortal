@@ -56,9 +56,12 @@ final class SocialController
     private function start(Request $request, string $provider, string $purpose)
     {
         abort_unless(self::available($provider), 404);
+        $spa = $request->is('spa-auth/*');
+        if ($spa) \App\Services\Auth\SpaFrontend::url('/login');
         $request->session()->forget(['state', 'code_verifier', 'social.intent', 'social.signup', SessionSecurity::PENDING]);
         $request->session()->put('social.intent', [
             'provider' => $provider,
+            'spa' => $spa,
             'purpose' => $purpose,
             'user_id' => $purpose === 'link' ? (int) $request->user()->id : null,
             'version' => $purpose === 'link' ? (int) $request->user()->auth_version : null,
@@ -66,7 +69,8 @@ final class SocialController
         ]);
 
         // Socialite's stateful redirect stores a random state in the session.
-        return Socialite::driver(self::driver($provider))->redirect();
+        $redirect = Socialite::driver(self::driver($provider))->redirect();
+        return $spa ? response()->json(['data' => ['url' => $redirect->getTargetUrl()]]) : $redirect;
     }
 
     public function callback(Request $request, string $provider, SessionSecurity $security)
@@ -75,6 +79,7 @@ final class SocialController
         $intent = $request->session()->pull('social.intent');
         $state = $request->session()->get('state');
         $returnedState = $request->query('state');
+        $spa = is_array($intent) && ($intent['spa'] ?? false) === true;
         $link = is_array($intent) && ($intent['purpose'] ?? null) === 'link';
         $valid = is_array($intent) && ($intent['provider'] ?? null) === $provider
             && ($intent['expires_at'] ?? 0) > now()->timestamp
@@ -88,7 +93,7 @@ final class SocialController
             || (!$link && SessionSecurity::guard()->check())) {
             $request->session()->forget(['state', 'code_verifier']);
 
-            return $this->failed($link);
+            return $this->failed($link, $spa);
         }
 
         try {
@@ -100,11 +105,11 @@ final class SocialController
             // Do not log provider exceptions containing codes/tokens.
             $request->session()->forget(['state', 'code_verifier']);
 
-            return $this->failed($link);
+            return $this->failed($link, $spa);
         }
         $request->session()->forget(['state', 'code_verifier']);
         if ((!is_string($id) && !is_int($id)) || (string) $id === '' || strlen((string) $id) > 512) {
-            return $this->failed($link);
+            return $this->failed($link, $spa);
         }
         // Hash the case-sensitive opaque provider subject (not the email).
         $subject = hash('sha256', (string) $id);
@@ -145,20 +150,21 @@ final class SocialController
             // An existing provider identity belongs to the original account.
             // Never create another account or match a provider email.
             if ($account) {
-                return $this->failed(false);
+                return $this->failed(false, $spa);
             }
             $request->session()->regenerate(true);
             $request->session()->put('social.signup', [
                 'provider' => $provider,
                 'subject' => $subject,
+                'spa' => $spa,
                 'expires_at' => now()->addMinutes(15)->timestamp,
             ]);
 
-            return redirect()->route('social.signup.email');
+            return $spa ? redirect()->away(\App\Services\Auth\SpaFrontend::url('/social-signup')) : redirect()->route('social.signup.email');
         }
         // Unknown sign-in identities must explicitly sign up or link.
         if (!$account) {
-            return $this->failed(false);
+            return $this->failed(false, $spa);
         }
         $user = DB::transaction(function () use ($account, $provider, $subject) {
             $user = User::query()->lockForUpdate()->find($account->user_id);
@@ -169,16 +175,16 @@ final class SocialController
         });
 
         if (!$user) {
-            return $this->failed(false);
+            return $this->failed(false, $spa);
         }
         if ($user->twoFactorEnabled()) {
             $security->beginChallenge($request, $user);
 
-            return redirect()->route('two-factor.challenge');
+            return $spa ? redirect()->away(\App\Services\Auth\SpaFrontend::url('/login?mfa=1')) : redirect()->route('two-factor.challenge');
         }
         $security->login($request, $user);
 
-        return redirect()->intended('/');
+        return $spa ? redirect()->away(\App\Services\Auth\SpaFrontend::url('/jobs')) : redirect()->intended('/');
     }
 
     public function unlink(Request $request, string $provider, SessionSecurity $security)
@@ -211,8 +217,9 @@ final class SocialController
             && $security->matches($request, $user) && $this->recentPassword($request);
     }
 
-    private function failed(bool $link)
+    private function failed(bool $link, bool $spa = false)
     {
+        if ($spa && !$link) return redirect()->away(\App\Services\Auth\SpaFrontend::url('/login?social=failed'));
         return redirect()->route($link ? 'security.integrations' : 'auth.create')
             ->withErrors(['social' => __('Social sign-in failed. Sign in normally to link your account.')]);
     }

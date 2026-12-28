@@ -97,7 +97,7 @@ final class SpaController
     public function recruiterApplications(Request $request, Company $company, CompanyRecruitmentQueries $queries)
     {
         return $this->page($queries->applications($request->user(), $company), fn ($row) => [
-            'id' => $row->id, 'title' => $row->job?->title, 'candidate' => $row->user?->name, 'status' => $row->status->value,
+            'id' => $row->id, 'job_id' => $row->job_id, 'title' => $row->job?->title, 'candidate' => $row->user?->name, 'status' => $row->status->value,
             'transitions' => $request->user()->can('transitionStatus', $row) ? array_map(fn ($status) => $status->value, $row->status->recruiterTransitions()) : [],
         ]);
     }

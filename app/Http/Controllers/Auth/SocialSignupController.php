@@ -32,6 +32,8 @@ final class SocialSignupController
     {
         $pending = $this->pending($request);
 
+        if ($request->is('spa-auth/*')) return response()->json(['data' => ['provider' => SocialController::label($pending['provider']),
+            'verified' => isset($pending['verified_at'], $pending['email']), 'email' => $pending['email'] ?? null]]);
         return view('auth.social-signup-email', ['provider' => SocialController::label($pending['provider'])]);
     }
 
@@ -59,9 +61,11 @@ final class SocialSignupController
         } catch (TransportExceptionInterface) {
             $request->session()->forget('social.signup.challenge');
 
+            if ($request->is('spa-auth/*')) throw ValidationException::withMessages(['email' => __('The verification email could not be sent.')]);
             return back()->withErrors(['email' => __('The verification email could not be sent. Please try again later.')]);
         }
 
+        if ($request->is('spa-auth/*')) return response()->noContent();
         return back()->with('success', __('Check your email in this browser to continue.'));
     }
 
@@ -74,7 +78,7 @@ final class SocialSignupController
         $pending['verified_at'] = now()->timestamp;
         $request->session()->put('social.signup', $pending);
 
-        return redirect()->route('social.signup.finish');
+        return ($pending['spa'] ?? false) ? redirect()->away(\App\Services\Auth\SpaFrontend::url('/social-signup')) : redirect()->route('social.signup.finish');
     }
 
     public function finish(Request $request)
@@ -118,12 +122,14 @@ final class SocialSignupController
         } catch (UniqueConstraintViolationException) {
             $request->session()->forget('social.signup');
 
+            if ($request->is('spa-auth/*')) throw ValidationException::withMessages(['email' => __('Account already exists.')]);
             return redirect()->route('register')->withErrors(['social' => __('Account already exists. Sign in to link your account.')]);
         }
 
         $security->login($request, $user);
         event(new \Illuminate\Auth\Events\Registered($user));
 
+        if ($request->is('spa-auth/*')) return response()->noContent();
         return redirect()->route('jobs.index');
     }
 }

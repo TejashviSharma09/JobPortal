@@ -18,7 +18,7 @@ export class ApiError extends Error {
               : status === 409
                 ? 'The record changed or already exists. Refresh and try again.'
                 : status === 423
-                  ? 'Please confirm your password in Blade first.'
+                  ? 'Please confirm your password first.'
                   : status === 429
                     ? 'Too many requests. Please wait.'
                     : 'Request failed. Please try again.',
@@ -58,7 +58,7 @@ export async function get<T>(
   return result.data
 }
 export async function write(
-  method: 'post' | 'patch' | 'delete',
+  method: 'post' | 'patch' | 'put' | 'delete',
   path: string,
   data?: unknown,
   headers?: Record<string, string>,

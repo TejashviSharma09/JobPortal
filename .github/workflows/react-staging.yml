@@ -1,0 +1,108 @@
+name: React staging release
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy on the configured staging runner after publishing the immutable image
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: react-staging
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/react/package-lock.json
+      - working-directory: frontend/react
+        run: npm ci && npm run check
+      - name: Build staging image
+        id: image
+        env:
+          BLADE_ORIGIN: ${{ vars.STAGING_LARAVEL_URL }}
+          REVERB_KEY: ${{ vars.STAGING_REVERB_APP_KEY }}
+          REVERB_HOST: ${{ vars.STAGING_REVERB_HOST }}
+        run: |
+          set -eu
+          test -n "$BLADE_ORIGIN"
+          test -n "$REVERB_KEY"
+          test -n "$REVERB_HOST"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-react:${GITHUB_SHA}"
+          docker build -t "$image" --build-arg VITE_BLADE_ORIGIN="$BLADE_ORIGIN" \
+            --build-arg VITE_REVERB_APP_KEY="$REVERB_KEY" --build-arg VITE_REVERB_HOST="$REVERB_HOST" \
+            --build-arg VITE_REVERB_PORT=443 --build-arg VITE_REVERB_SCHEME=https frontend/react
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          docker logout ghcr.io
+  deploy:
+    if: inputs.deploy
+    needs: build
+    runs-on: [self-hosted, linux, jobportal-staging]
+    environment: staging
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy only React
+        env:
+          REACT_IMAGE: ${{ needs.build.outputs.image }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STAGING_REACT_URL: ${{ vars.STAGING_REACT_URL }}
+          REACT_ENV_FILE: ${{ vars.REACT_STAGING_ENV_FILE }}
+        run: |
+          set -eu
+          test -f "$REACT_ENV_FILE"
+          test -n "$STAGING_REACT_URL"
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker compose --project-name jobportal-react-staging --env-file "$REACT_ENV_FILE" -f frontend/react/compose.staging.yml pull
+          docker compose --project-name jobportal-react-staging --env-file "$REACT_ENV_FILE" -f frontend/react/compose.staging.yml up -d --wait
+          curl --fail --silent --show-error --retry 5 "$STAGING_REACT_URL/" >/dev/null
+  smoke:
+    needs: deploy
+    runs-on: ubuntu-latest
+    environment: staging
+    defaults:
+      run:
+        working-directory: frontend/react
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/react/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:staging
+        env:
+          STAGING_REACT_URL: ${{ vars.STAGING_REACT_URL }}
+          STAGING_RECRUITER_EMAIL: ${{ secrets.STAGING_RECRUITER_EMAIL }}
+          STAGING_RECRUITER_PASSWORD: ${{ secrets.STAGING_RECRUITER_PASSWORD }}
+          STAGING_OWN_COMPANY_ID: ${{ vars.STAGING_OWN_COMPANY_ID }}
+          STAGING_FOREIGN_COMPANY_ID: ${{ vars.STAGING_FOREIGN_COMPANY_ID }}
+          STAGING_PROMOTION_JOB_ID: ${{ vars.STAGING_PROMOTION_JOB_ID }}
+          STAGING_PAYMENT_ORDER_ID: ${{ vars.STAGING_PAYMENT_ORDER_ID }}

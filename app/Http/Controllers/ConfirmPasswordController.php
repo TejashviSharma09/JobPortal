@@ -16,6 +16,8 @@ class ConfirmPasswordController extends Controller
         $request->validate(['password' => ['required', 'string', 'max:1024', 'current_password:web']]);
         $request->session()->passwordConfirmed();
 
+        if ($request->is('spa-auth/*')) return response()->noContent();
+
         return redirect()->intended(route('security.index'));
     }
 }

@@ -26,12 +26,16 @@ class CompanyInvitationController extends Controller
     {
         $action->invite($request->user(), $company, $request->validated('email'), MembershipRole::from($request->validated('role')));
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('company-invitations.index', $company)->with('success', __('Invitation created. Email delivery is queued.'));
     }
 
     public function destroy(Request $request, Company $company, string $invitation, ManageCompanyInvitations $action)
     {
         $action->revoke($request->user(), $company, $invitation);
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return to_route('company-invitations.index', $company)->with('success', __('Invitation revoked.'));
     }
@@ -49,6 +53,8 @@ class CompanyInvitationController extends Controller
     public function accept(Request $request, CompanyInvitation $invitation, ManageCompanyInvitations $action)
     {
         $action->accept($request->user(), $invitation);
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return to_route('my-company-invitations.index')->with('success', __('Invitation accepted. Your membership is active.'));
     }

@@ -42,6 +42,31 @@ export const appRoutes: RouteObject[] = [
         Component: AuthLayout,
         children: [
           {
+            path: 'social-signup',
+            lazy: async () => ({
+              Component: (await import('@/features/auth/pages/NativeAuthPages')).SocialSignupPage,
+            }),
+          },
+          {
+            path: 'forgot-password',
+            lazy: async () => ({
+              Component: (await import('@/features/auth/pages/NativeAuthPages')).ForgotPasswordPage,
+            }),
+          },
+          {
+            path: 'reset-password',
+            lazy: async () => ({
+              Component: (await import('@/features/auth/pages/NativeAuthPages')).ResetPasswordPage,
+            }),
+          },
+          {
+            path: 'verify-email',
+            lazy: async () => ({
+              Component: (await import('@/features/auth/pages/NativeAuthPages')).VerifyEmailPage,
+            }),
+          },
+
+          {
             path: 'login',
             lazy: async () => ({
               Component: (await import('@/features/auth/pages/AuthPages')).LoginPage,
@@ -69,6 +94,20 @@ export const appRoutes: RouteObject[] = [
                     .CandidateDashboard,
                 }),
               },
+              {
+                path: 'details',
+                lazy: async () => ({
+                  Component: (await import('@/features/workflows/CandidateWorkflows'))
+                    .CandidateDetailsPage,
+                }),
+              },
+              {
+                path: 'applications/:applicationId',
+                lazy: async () => ({
+                  Component: (await import('@/features/workflows/CandidateWorkflows'))
+                    .ApplicationHistoryPage,
+                }),
+              },
             ],
           },
         ],
@@ -87,6 +126,47 @@ export const appRoutes: RouteObject[] = [
                     .RecruiterDashboard,
                 }),
               },
+              {
+                path: 'jobs/new',
+                lazy: async () => ({
+                  Component: (await import('@/features/workflows/RecruiterWorkflows'))
+                    .RecruiterJobPage,
+                }),
+              },
+              {
+                path: 'jobs/:jobId',
+                lazy: async () => ({
+                  Component: (await import('@/features/workflows/RecruiterWorkflows'))
+                    .RecruiterJobPage,
+                }),
+              },
+              {
+                path: 'companies/:companyId',
+                lazy: async () => ({
+                  Component: (await import('@/features/workflows/RecruiterWorkflows'))
+                    .CompanyManagePage,
+                }),
+              },
+              {
+                path: 'applications/:applicationId',
+                lazy: async () => ({
+                  Component: (await import('@/features/workflows/AdminReviewWorkflows'))
+                    .ApplicationReviewPage,
+                }),
+              },
+              {
+                path: 'checkout/:jobId',
+                lazy: async () => ({
+                  Component: (await import('@/features/workflows/PaymentWorkflows')).CheckoutPage,
+                }),
+              },
+              {
+                path: 'payments/:orderId',
+                lazy: async () => ({
+                  Component: (await import('@/features/workflows/PaymentWorkflows'))
+                    .PaymentStatusPage,
+                }),
+              },
             ],
           },
         ],
@@ -103,6 +183,13 @@ export const appRoutes: RouteObject[] = [
                 lazy: async () => ({
                   Component: (await import('@/features/dashboard/pages/DashboardPages'))
                     .AdminDashboard,
+                }),
+              },
+              {
+                path: 'moderation/:section',
+                lazy: async () => ({
+                  Component: (await import('@/features/workflows/AdminReviewWorkflows'))
+                    .AdminModerationPage,
                 }),
               },
             ],

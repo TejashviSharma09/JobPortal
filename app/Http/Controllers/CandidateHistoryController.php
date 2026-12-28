@@ -31,6 +31,8 @@ class CandidateHistoryController extends Controller
             }
         });
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('candidate-profile.edit')->with('success', __('History entry added.'));
     }
 
@@ -44,6 +46,8 @@ class CandidateHistoryController extends Controller
             }
         });
 
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
+
         return to_route('candidate-profile.edit')->with('success', __('History entry updated.'));
     }
 
@@ -55,6 +59,8 @@ class CandidateHistoryController extends Controller
                 throw new RuntimeException('Candidate history could not be removed.');
             }
         });
+
+        if ($request->is('api/v1/spa/*')) return response()->noContent();
 
         return to_route('candidate-profile.edit')->with('success', __('History entry removed.'));
     }

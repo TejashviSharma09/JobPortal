@@ -25,13 +25,16 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
 import { QueryState, Pagination } from '@/components/QueryState'
-import { bladeUrl } from '@/lib/env'
+import { useTranslation } from 'react-i18next'
+import { ConfirmPassword } from '@/features/workflows/PaymentWorkflows'
+import { ApiError } from '@/lib/api/client'
 import {
   selectCompany,
   toggleApplication,
   type RootState,
   type AppDispatch,
 } from '@/app/store/store'
+import { bulkPlan } from '@/features/workflows/bulk'
 import { useRecruitmentEcho } from '@/features/realtime/useRecruitmentEcho'
 
 const RecruitmentChart = lazy(() => import('./RecruitmentChart'))
@@ -60,21 +63,23 @@ function useAction() {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['private'] }),
   })
 }
-function Blade({ path, label }: { path: string; label: string }) {
+function NativeLink({ path, label }: { path: string; label: string }) {
+  const { t } = useTranslation()
   return (
-    <a className="text-primary underline" href={bladeUrl(path)}>
-      {label} (Blade)
-    </a>
+    <Link className="text-primary underline" to={path}>
+      {t(label)}
+    </Link>
   )
 }
 function Message({ error }: { error: unknown }) {
   return error ? <p role="alert">{errorText(error)}</p> : null
 }
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  const { t } = useTranslation()
   return (
     <Card>
       <CardContent className="space-y-3">
-        <h2 className="text-lg font-semibold">{title}</h2>
+        <h2 className="text-lg font-semibold">{t(title)}</h2>
         {children}
       </CardContent>
     </Card>
@@ -89,6 +94,8 @@ const profileForm = z.object({
   visibility: z.enum(['private', 'recruiters']),
 })
 function ProfileForm({ profile }: { profile: z.infer<typeof profileSchema>['data'] }) {
+  const { t } = useTranslation()
+
   const action = useAction()
   const form = useForm({
     resolver: zodResolver(profileForm),
@@ -110,29 +117,31 @@ function ProfileForm({ profile }: { profile: z.infer<typeof profileSchema>['data
       )}
     >
       <label>
-        Headline
+        {t('Headline')}
         <Input {...form.register('headline')} />
       </label>
       <p>{form.formState.errors.headline?.message}</p>
       <label>
-        Experience (months)
+        {t('Experience (months)')}
         <Input type="number" min={0} max={720} {...form.register('experience_months')} />
       </label>
       <p>{form.formState.errors.experience_months?.message}</p>
       <label>
-        Visibility
+        {t('Visibility')}
         <select className="border rounded p-2" {...form.register('visibility')}>
-          <option value="private">Private</option>
-          <option value="recruiters">Recruiters</option>
+          <option value="private">{t('Private')}</option>
+          <option value="recruiters">{t('Recruiters')}</option>
         </select>
       </label>
-      <Button disabled={action.isPending}>Save profile</Button>
-      {action.isSuccess && <p role="status">Profile saved.</p>}
+      <Button disabled={action.isPending}>{t('Save profile')}</Button>
+      {action.isSuccess && <p role="status">{t('Profile saved.')}</p>}
       <Message error={action.error} />
     </form>
   )
 }
 export function CandidateDashboard() {
+  const { t } = useTranslation()
+
   const profile = usePrivate('/api/v1/spa/profile', profileSchema),
     resumes = usePrivate('/api/v1/spa/resumes', resumesSchema)
   const [page, setPage] = useState(1),
@@ -148,7 +157,8 @@ export function CandidateDashboard() {
   useRecruitmentEcho()
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold">Candidate dashboard</h1>
+      <h1 className="text-2xl font-bold">{t('Candidate dashboard')}</h1>
+      <NativeLink path="/candidate/details" label="Candidate details and invitations" />
       <Section title="Profile">
         <QueryState
           pending={profile.isPending && profile.fetchStatus !== 'idle'}
@@ -156,7 +166,7 @@ export function CandidateDashboard() {
           retry={() => void profile.refetch()}
         />
         {profile.data && <ProfileForm profile={profile.data.data} />}
-        <Blade path="/candidate-profile" label="Skills, education and work experience" />
+        <NativeLink path="/candidate/details" label="Skills, education and work experience" />
       </Section>
       <Section title="Resumes">
         <QueryState
@@ -166,7 +176,10 @@ export function CandidateDashboard() {
         />
         {resumes.data?.data.map((r) => (
           <p key={r.id}>
-            #{r.id} · <Blade path={'/resumes/' + r.id} label={r.name} />
+            #{r.id} ·{' '}
+            <a className="underline" href={'/api/v1/spa/resumes/' + r.id}>
+              {r.name}
+            </a>
           </p>
         ))}
         <form
@@ -181,7 +194,7 @@ export function CandidateDashboard() {
           }}
         >
           <label>
-            PDF resume (≤ 2 MB)
+            {t('PDF resume (≤ 2 MB)')}
             <Input
               type="file"
               accept="application/pdf"
@@ -193,7 +206,7 @@ export function CandidateDashboard() {
               !file || file.type !== 'application/pdf' || file.size > 2097152 || action.isPending
             }
           >
-            Upload resume
+            {t('Upload resume')}
           </Button>
         </form>
       </Section>
@@ -206,9 +219,9 @@ export function CandidateDashboard() {
         {applications.data?.data.map((a) => (
           <div key={a.id} className="border-b pb-2">
             <p>
-              {a.title ?? 'Job unavailable'} · {a.status}
+              {a.title ?? 'Job unavailable'} · {t(a.status)}
             </p>
-            <Blade path={'/my-job-applications/' + a.id + '/history'} label="History" />{' '}
+            <NativeLink path={'/candidate/applications/' + a.id} label="History" />{' '}
             {a.can_withdraw && (
               <Button
                 variant="outline"
@@ -221,7 +234,7 @@ export function CandidateDashboard() {
                     })
                 }}
               >
-                Withdraw
+                {t('Withdraw')}
               </Button>
             )}
           </div>
@@ -248,16 +261,16 @@ export function CandidateDashboard() {
                 action.mutate({ method: 'delete', path: '/api/v1/spa/saved-jobs/' + j.id })
               }
             >
-              Remove
+              {t('Remove')}
             </Button>
           </div>
         ))}
         {saved.data && (
           <Pagination page={savedPage} last={saved.data.meta.last_page} onPage={setSavedPage} />
         )}
-        <Blade path="/saved-searches" label="Saved searches" />
+        <NativeLink path="/candidate/details" label="Saved searches" />
         <br />
-        <Blade path="/recommendations" label="Recommendations" />
+        <NativeLink path="/candidate/details" label="Recommendations" />
       </Section>
       <Section title="Interviews">
         <QueryState
@@ -267,7 +280,10 @@ export function CandidateDashboard() {
         />
         {interviews.data?.data.map((i) => (
           <p key={i.id}>
-            {i.starts_at ? new Date(i.starts_at).toLocaleString() : ''} · {i.status} · {i.timezone}
+            {i.starts_at
+              ? new Date(i.starts_at).toLocaleString(undefined, { timeZone: i.timezone })
+              : ''}{' '}
+            · {t(i.status)} · {i.timezone}
           </p>
         ))}
         {interviews.data && (
@@ -277,7 +293,6 @@ export function CandidateDashboard() {
             onPage={setInterviewPage}
           />
         )}
-        <Blade path="/my-interviews" label="Calendar and interview details" />
       </Section>
       <Section title="Notifications">
         <QueryState
@@ -299,7 +314,7 @@ export function CandidateDashboard() {
                   })
                 }
               >
-                Mark read
+                {t('Mark read')}
               </Button>
             )}
           </div>
@@ -309,7 +324,7 @@ export function CandidateDashboard() {
         )}
       </Section>
       <Message error={action.error} />
-      {action.isSuccess && <p role="status">Updated successfully.</p>}
+      {action.isSuccess && <p role="status">{t('Updated successfully.')}</p>}
     </div>
   )
 }
@@ -334,10 +349,12 @@ export function RecruiterDashboard() {
     !!companyId && showPayments,
   )
   const action = useAction()
+  const { t } = useTranslation()
+  const { picked, singleJob, targets: bulkTargets } = bulkPlan(apps.data?.data ?? [], selected)
   useRecruitmentEcho(companyId)
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold">Recruiter dashboard</h1>
+      <h1 className="text-2xl font-bold">{t('Recruiter dashboard')}</h1>
       <Section title="Company selection">
         <QueryState
           pending={companies.isLoading}
@@ -345,7 +362,7 @@ export function RecruiterDashboard() {
           retry={() => void companies.refetch()}
         />
         <label>
-          Company
+          {t('Company')}
           <select
             className="border rounded p-2 w-full"
             value={companyId ?? ''}
@@ -357,7 +374,7 @@ export function RecruiterDashboard() {
               setShowPayments(false)
             }}
           >
-            <option value="">Select company</option>
+            <option value="">{t('Select company')}</option>
             {companies.data?.data.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -387,9 +404,11 @@ export function RecruiterDashboard() {
             {counts.data && (
               <>
                 <p>
-                  {counts.data.data.jobs} jobs · {counts.data.data.applications} applications
+                  {counts.data.data.jobs}
+                  {t('jobs ·')} {counts.data.data.applications}
+                  {t('applications')}
                 </p>
-                <Suspense fallback={<p role="status">Loading chart…</p>}>
+                <Suspense fallback={<p role="status">{t('Loading chart…')}</p>}>
                   <RecruitmentChart statuses={counts.data.data.statuses} />
                 </Suspense>
                 <ul>
@@ -403,7 +422,7 @@ export function RecruiterDashboard() {
             )}
           </Section>
           <Section title="Jobs">
-            <Blade path={'/employer-job-post/create?company_id=' + companyId} label="Create job" />
+            <NativeLink path={'/recruiter/jobs/new?company=' + companyId} label="Create job" />
             <QueryState
               pending={jobs.isLoading}
               error={jobs.error}
@@ -412,15 +431,13 @@ export function RecruiterDashboard() {
             {jobs.data?.data.map((j) => (
               <div key={j.id} className="border-b pb-3 space-y-2">
                 <p>
-                  {j.title} · {j.status} · {j.applications} applications
+                  {j.title} · {t(j.status)} · {j.applications}
+                  {t('applications')}
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  <Blade path={'/employer-job-post/' + j.id + '/edit'} label="Edit" />
-                  <Blade
-                    path={'/employer-job-post/' + j.id + '/applications'}
-                    label="ATS details"
-                  />
-                  <Blade path={'/jobs/' + j.id + '/promotion'} label="Promote job" />
+                  <NativeLink path={'/recruiter/jobs/' + j.id} label="Manage job" />
+
+                  <NativeLink path={'/recruiter/checkout/' + j.id} label="Promote job" />
                   {j.can_submit && ['draft', 'rejected'].includes(j.status) && (
                     <Button
                       disabled={action.isPending}
@@ -431,7 +448,7 @@ export function RecruiterDashboard() {
                         })
                       }
                     >
-                      Submit review
+                      {t('Submit review')}
                     </Button>
                   )}
                   {j.can_close && j.status === 'published' && (
@@ -446,7 +463,7 @@ export function RecruiterDashboard() {
                           })
                       }}
                     >
-                      Close
+                      {t('Close')}
                     </Button>
                   )}
                 </div>
@@ -457,7 +474,35 @@ export function RecruiterDashboard() {
             )}
           </Section>
           <Section title="Application pipeline">
-            <p>{selected.length} selected</p>
+            <p>
+              {selected.length} {t('selected')}
+            </p>
+            {bulkTargets.map((status) => (
+              <Button
+                key={status}
+                disabled={action.isPending}
+                onClick={() => {
+                  if (!confirm(t('Apply this status to the selected applications?'))) return
+                  action.mutate(
+                    {
+                      method: 'patch',
+                      path: '/api/v1/spa/jobs/' + picked[0]?.job_id + '/bulk-status',
+                      data: {
+                        applications: Object.fromEntries(picked.map((a) => [a.id, a.status])),
+                        status,
+                        confirmed: true,
+                      },
+                    },
+                    { onSuccess: () => dispatch(selectCompany(companyId)) },
+                  )
+                }}
+              >
+                {t('Bulk update')} · {t(status)}
+              </Button>
+            ))}
+            {selected.length > 0 && !singleJob && (
+              <p>{t('Select applications from the same job and page.')}</p>
+            )}
             <QueryState
               pending={apps.isLoading}
               error={apps.error}
@@ -471,7 +516,7 @@ export function RecruiterDashboard() {
                     checked={selected.includes(a.id)}
                     onChange={() => dispatch(toggleApplication(a.id))}
                   />{' '}
-                  {a.candidate} · {a.title} · {a.status}
+                  {a.candidate} · {a.title} · {t(a.status)}
                 </label>
                 <div className="flex flex-wrap gap-2">
                   {a.transitions.map((status) => (
@@ -487,32 +532,38 @@ export function RecruiterDashboard() {
                         })
                       }
                     >
-                      {status.replaceAll('_', ' ')}
+                      {t(status)}
                     </Button>
                   ))}
-                  <Blade path={'/job-applications/' + a.id + '/review'} label="Review" />
-                  <Blade path={'/job-applications/' + a.id + '/interviews'} label="Interviews" />
+                  <NativeLink path={'/recruiter/applications/' + a.id} label="Review" />
                 </div>
               </div>
             ))}
             {apps.data && (
-              <Pagination page={appPage} last={apps.data.meta.last_page} onPage={setAppPage} />
+              <Pagination
+                page={appPage}
+                last={apps.data.meta.last_page}
+                onPage={(p) => {
+                  setAppPage(p)
+                  dispatch(selectCompany(companyId))
+                }}
+              />
             )}
           </Section>
           <Section title="Company management">
-            <Blade path={'/companies/' + companyId + '/profile'} label="Company profile" />
+            <NativeLink path={'/recruiter/companies/' + companyId} label="Company profile" />
             <br />
-            <Blade path={'/companies/' + companyId + '/members'} label="Recruiters" />
+            <NativeLink path={'/recruiter/companies/' + companyId} label="Recruiters" />
             <br />
-            <Blade path={'/companies/' + companyId + '/invitations'} label="Invitations" />
+            <NativeLink path={'/recruiter/companies/' + companyId} label="Invitations" />
           </Section>
           <Section title="Payments">
             <Button variant="outline" onClick={() => setShowPayments((v) => !v)}>
-              {showPayments ? 'Hide' : 'Load'} payment history
+              {showPayments ? 'Hide' : 'Load'}
+              {t('payment history')}
             </Button>
-            <Blade
-              path={'/companies/' + companyId + '/payments'}
-              label="Secure payment history and reconciliation"
+            <ConfirmPassword
+              needed={payments.error instanceof ApiError && payments.error.status === 423}
             />
             {showPayments && (
               <>
@@ -524,7 +575,10 @@ export function RecruiterDashboard() {
                 {payments.data?.data.map((p) => (
                   <p key={p.id}>
                     {p.gateway} · {p.currency} · {p.status}{' '}
-                    <Blade path={'/payments/' + encodeURIComponent(p.id)} label="Details" />
+                    <NativeLink
+                      path={'/recruiter/payments/' + encodeURIComponent(p.id)}
+                      label="Details"
+                    />
                   </p>
                 ))}
                 {payments.data && (
@@ -540,15 +594,17 @@ export function RecruiterDashboard() {
         </>
       )}
       <Message error={action.error} />
-      {action.isSuccess && <p role="status">Updated successfully.</p>}
+      {action.isSuccess && <p role="status">{t('Updated successfully.')}</p>}
     </div>
   )
 }
 export function AdminDashboard() {
+  const { t } = useTranslation()
+
   const data = usePrivate('/api/v1/spa/admin', adminSchema)
   return (
     <div className="space-y-5">
-      <h1 className="text-2xl font-bold">Admin dashboard</h1>
+      <h1 className="text-2xl font-bold">{t('Admin dashboard')}</h1>
       <QueryState pending={data.isLoading} error={data.error} retry={() => void data.refetch()} />
       <div className="grid gap-3 sm:grid-cols-3">
         {Object.entries(data.data?.data ?? {}).map(([key, value]) => (
@@ -558,9 +614,9 @@ export function AdminDashboard() {
         ))}
       </div>
       <Section title="Moderation and platform management">
-        {['companies', 'jobs', 'reports', 'audit', 'payments'].map((path) => (
+        {['companies', 'jobs', 'reports', 'audit'].map((path) => (
           <p key={path}>
-            <Blade path={'/platform-admin/' + path} label={path} />
+            <NativeLink path={'/admin/moderation/' + path} label={path} />
           </p>
         ))}
       </Section>

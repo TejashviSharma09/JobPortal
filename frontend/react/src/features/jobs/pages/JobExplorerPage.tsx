@@ -60,17 +60,17 @@ export function JobExplorerPage() {
       <Card>
         <CardContent className="grid gap-3 sm:grid-cols-2">
           <label>
-            Search jobs
+            {t('Search jobs')}
             <Input
               type="search"
               maxLength={200}
               value={query}
               onChange={(e) => update('q', e.target.value, true)}
-              placeholder="Title or keyword"
+              placeholder={t('Title or keyword')}
             />
           </label>
           <label>
-            Location
+            {t('Location')}
             <Input
               maxLength={100}
               value={location}
@@ -78,7 +78,7 @@ export function JobExplorerPage() {
             />
           </label>
           <label>
-            Skill
+            {t('Skill')}
             <Input
               maxLength={100}
               value={skill}
@@ -86,36 +86,36 @@ export function JobExplorerPage() {
             />
           </label>
           <label>
-            Work arrangement
+            {t('Work arrangement')}
             <select
               className="w-full rounded border p-2"
               value={arrangement}
               onChange={(e) => update('arrangement', e.target.value)}
             >
-              <option value="">All</option>
-              <option value="remote">Remote</option>
-              <option value="hybrid">Hybrid</option>
-              <option value="onsite">On-site</option>
+              <option value="">{t('All')}</option>
+              <option value="remote">{t('Remote')}</option>
+              <option value="hybrid">{t('Hybrid')}</option>
+              <option value="onsite">{t('On-site')}</option>
             </select>
           </label>
           <label>
-            Sort
+            {t('Sort')}
             <select
               className="w-full rounded border p-2"
               value={sort}
               onChange={(e) => update('sort', e.target.value)}
             >
-              <option value="newest">Newest</option>
-              <option value="oldest">Oldest</option>
-              <option value="title">Title</option>
+              <option value="newest">{t('Newest')}</option>
+              <option value="oldest">{t('Oldest')}</option>
+              <option value="title">{t('Title')}</option>
             </select>
           </label>
           <div className="flex gap-2 items-end">
             <Button variant="outline" onClick={() => setParams({})}>
-              Reset filters
+              {t('Reset filters')}
             </Button>
             <Button variant="outline" aria-pressed={compact} onClick={toggle}>
-              Compact view
+              {t('Compact view')}
             </Button>
           </div>
         </CardContent>
@@ -123,9 +123,12 @@ export function JobExplorerPage() {
       <QueryState pending={jobs.isPending} error={jobs.error} retry={() => void jobs.refetch()} />
       {jobs.data && (
         <>
-          <p role="status">{jobs.data.meta.total} matching jobs</p>
+          <p role="status">
+            {jobs.data.meta.total}
+            {t('matching jobs')}
+          </p>
           <section
-            aria-label="Job results"
+            aria-label={t('Job results')}
             className={compact ? 'grid gap-2' : 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3'}
           >
             {jobs.data.data.map((job) => (
@@ -148,7 +151,7 @@ export function JobExplorerPage() {
                 </Card>
               </article>
             ))}
-            {jobs.data.data.length === 0 && <p>No matching jobs.</p>}
+            {jobs.data.data.length === 0 && <p>{t('No matching jobs.')}</p>}
           </section>
           <Pagination
             page={jobs.data.meta.current_page}

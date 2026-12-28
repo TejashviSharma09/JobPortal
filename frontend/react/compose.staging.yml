@@ -1,0 +1,21 @@
+services:
+  react:
+    image: ${REACT_IMAGE:?Set immutable React image tag or digest}
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:${REACT_BIND_PORT:-5173}:8080'
+    environment:
+      LARAVEL_UPSTREAM: ${LARAVEL_UPSTREAM:?Set Laravel HTTP upstream}
+      LARAVEL_HOST: ${LARAVEL_HOST:?Set canonical Laravel host}
+    networks:
+      - backend
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/']
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+networks:
+  backend:
+    external: true
+    name: ${LARAVEL_NETWORK:?Set existing Phase 10A Docker network}
