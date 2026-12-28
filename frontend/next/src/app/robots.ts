@@ -1,6 +1,7 @@
 import type { MetadataRoute } from 'next'
-
+import { canonicalOrigin } from '@/lib/seo'
+export const dynamic = 'force-dynamic'
 export default function robots(): MetadataRoute.Robots {
-  // Crawlers may see the noindex header; no sitemap before canonical cutover.
-  return { rules: { userAgent: '*', allow: '/' } }
+ const origin=canonicalOrigin()
+ return { rules:{userAgent:'*',allow:'/'}, ...(origin ? {sitemap:origin+'/sitemap.xml'} : {}) }
 }

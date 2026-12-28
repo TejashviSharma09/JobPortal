@@ -1,56 +1,13 @@
 import type { Metadata } from 'next'
-import Link from 'next/link'
-import { JobCard } from '@/components/job-card'
-import { jobsHref, parseJobQuery, type SearchParams } from '@/lib/job-query'
-import { listJobs } from '@/lib/jobs.server'
-
+import { publicMetadata, canonicalOrigin } from '@/lib/seo'
+import type { SearchParams } from '@/lib/job-query'
+import { JobResults } from '@/components/job-results'
 export const dynamic = 'force-dynamic'
-export const metadata: Metadata = { title: 'Explore jobs' }
-
-const inputClass = 'mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm'
-
-export default async function JobsPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
-  const query = parseJobQuery(await searchParams)
-  const { data: jobs, meta } = await listJobs(query)
-  return (
-    <section className="space-y-5">
-      <h1 className="text-3xl font-bold tracking-tight">Explore jobs</h1>
-      <form action="/jobs" method="get" className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-2 lg:grid-cols-3">
-        <label className="text-sm font-medium">Search jobs
-          <input className={inputClass} type="search" name="q" maxLength={200} defaultValue={query.q} placeholder="Job title or keyword" />
-        </label>
-        <label className="text-sm font-medium">Location
-          <input className={inputClass} name="location" maxLength={100} defaultValue={query.location} />
-        </label>
-        <label className="text-sm font-medium">Skill
-          <input className={inputClass} name="skill" maxLength={100} defaultValue={query.skill} />
-        </label>
-        <label className="text-sm font-medium">Work arrangement
-          <select className={inputClass} name="arrangement" defaultValue={query.arrangement}>
-            <option value="">All arrangements</option><option value="remote">Remote</option>
-            <option value="hybrid">Hybrid</option><option value="onsite">On-site</option>
-          </select>
-        </label>
-        <label className="text-sm font-medium">Sort by
-          <select className={inputClass} name="sort" defaultValue={query.sort}>
-            <option value="newest">Newest</option><option value="oldest">Oldest</option><option value="title">Title</option>
-          </select>
-        </label>
-        <div className="flex flex-wrap items-end gap-3">
-          <button className="rounded-md bg-blue-700 px-4 py-2 text-sm font-semibold text-white">Search</button>
-          <Link href="/jobs" className="rounded-md px-3 py-2 text-sm font-medium text-blue-800">Reset</Link>
-        </div>
-      </form>
-      <p className="text-sm text-slate-600">{meta.total} {meta.total === 1 ? 'job' : 'jobs'} found</p>
-      <div className="grid gap-3" aria-label="Job results">
-        {jobs.map((job) => <JobCard key={job.id} job={job} />)}
-        {jobs.length === 0 && <p className="rounded-xl border border-slate-200 bg-white p-5 text-slate-600">No matching jobs.</p>}
-      </div>
-      <nav aria-label="Pagination" className="flex flex-wrap items-center justify-between gap-3">
-        {query.page > 1 ? <Link href={jobsHref(query, query.page - 1)} className="rounded border border-slate-300 bg-white px-3 py-2 text-sm font-medium">Previous</Link> : <span />}
-        <span className="text-sm text-slate-600">Page {meta.current_page} of {meta.last_page}</span>
-        {query.page < Math.min(meta.last_page, 10000) ? <Link href={jobsHref(query, query.page + 1)} className="rounded border border-slate-300 bg-white px-3 py-2 text-sm font-medium">Next</Link> : <span />}
-      </nav>
-    </section>
-  )
+export async function generateMetadata({searchParams}: {searchParams: Promise<SearchParams>}): Promise<Metadata> {
+ const q = await searchParams
+ const m=publicMetadata('/jobs','Explore jobs','Browse current job listings.',Object.keys(q).length===0)
+ const origin=canonicalOrigin()
+ if (m.alternates && origin) m.alternates.languages={en:origin+'/jobs',hi:origin+'/hi/jobs'}
+ return m
 }
+export default function JobsPage({searchParams}: {searchParams: Promise<SearchParams>}) {return <JobResults searchParams={searchParams} />}

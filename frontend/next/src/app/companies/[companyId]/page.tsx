@@ -1,3 +1,4 @@
+import { publicMetadata } from '@/lib/seo'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
@@ -16,8 +17,8 @@ async function companyFor(params: Props['params']) {
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const { name } = await companyFor(params)
-  return { title: name }
+  const company = await companyFor(params)
+  return publicMetadata('/companies/'+company.id,company.name,company.description ?? undefined)
 }
 
 export default async function CompanyPage({ params }: Props) {

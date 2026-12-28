@@ -1,9 +1,11 @@
+import { jobPosting, publicMetadata, safeJsonLd } from '@/lib/seo'
+import { JobActions } from '@/components/client-islands'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { jobLocation } from '@/components/job-card'
 import { publicId } from '@/lib/job-query'
-import { getJob, reactJobLink } from '@/lib/jobs.server'
+import { getJob } from '@/lib/jobs.server'
 
 export const dynamic = 'force-dynamic'
 type Props = { params: Promise<{ jobId: string }> }
@@ -18,13 +20,15 @@ async function jobFor(params: Props['params']) {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const job = await jobFor(params)
-  return { title: job.title }
+  return publicMetadata('/jobs/'+job.id,job.title,job.description ?? undefined)
 }
 
 export default async function JobPage({ params }: Props) {
   const job = await jobFor(params)
+  const structured = jobPosting(job)
   return (
     <article className="space-y-6">
+      {structured && <script type="application/ld+json" dangerouslySetInnerHTML={{__html:safeJsonLd(structured)}} />}
       <Link href="/jobs" className="text-sm font-semibold text-blue-800">← Back to jobs</Link>
       <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
         <h1 className="text-3xl font-bold">{job.title}</h1>
@@ -33,7 +37,7 @@ export default async function JobPage({ params }: Props) {
           {' · '}{jobLocation(job)}
         </p>
         <p className="capitalize text-sm text-slate-600">{[job.work_arrangement, job.employment_type].filter(Boolean).join(' · ').replaceAll('_', ' ')}</p>
-        <a href={reactJobLink(job.id)} className="inline-block rounded-md bg-blue-700 px-4 py-2 font-semibold text-white">Apply in React</a>
+        <JobActions jobId={job.id} />
       </div>
       <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-6">
         <h2 className="text-xl font-bold">Job description</h2>
