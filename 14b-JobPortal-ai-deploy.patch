@@ -1,0 +1,86 @@
+diff --git a/.env.example b/.env.example
+index 213ba4b..6a23f22 100644
+--- a/.env.example
++++ b/.env.example
+@@ -193,3 +193,10 @@ GOOGLE_MAPS_EMBED_KEY=
+ GOOGLE_PLACES_KEY=
+ GOOGLE_REVIEWS_ENABLED=false
+ GOOGLE_REVIEWS_DAILY_REQUESTS=50
++
++AIENGINE_DOCUMENTS_ENABLED=false
++AIENGINE_INDEX_EVENTS_ENABLED=false
++AIENGINE_OUTBOX_ENABLED=false
++AIENGINE_APPROVALS_ENABLED=false
++VITE_AIENGINE_DOCUMENTS_ENABLED=false
++VITE_AIENGINE_APPROVALS_ENABLED=false
+diff --git a/app/Console/Commands/DispatchAIJobIndex.php b/app/Console/Commands/DispatchAIJobIndex.php
+index 4602461..e62e6c1 100644
+--- a/app/Console/Commands/DispatchAIJobIndex.php
++++ b/app/Console/Commands/DispatchAIJobIndex.php
+@@ -6,7 +6,7 @@
+ use Illuminate\Support\Facades\DB;
+ use Illuminate\Support\Str;
+ final class DispatchAIJobIndex extends Command {
+-    protected $signature='ai:index-events {--reconcile} {--limit=100}';
++    protected $signature='ai:index-events {--reconcile} {--requeue-all} {--limit=100}';
+     protected $description='Deliver pending public-job projections; reconciliation repairs bulk updates and expiry';
+     public function handle(AIEngineClient $client): int {
+         if (!config('ai_engine.index_events')) return self::SUCCESS;
+@@ -14,6 +14,10 @@ public function handle(AIEngineClient $client): int {
+             Job::withTrashed()->select('id')->chunkById(200,fn($rows)=>$rows->each(fn($j)=>PublicIndexProjection::refresh((int)$j->id)));
+             DB::table('ai_job_projections')->select('job_id')->chunkById(200,fn($rows)=>$rows->each(fn($r)=>PublicIndexProjection::refresh((int)$r->job_id)),'job_id');
+         }
++        // Rebuild a new collection after reconciliation; never reuse an old collection schema.
++        if ($this->option("requeue-all")) {
++            DB::table("ai_job_projections")->where("sequence",">",0)->update(["pending"=>true,"updated_at"=>now()]);
++        }
+         $rows=DB::table('ai_job_projections')->where('pending',true)->where('sequence','>',0)->orderBy('updated_at')->limit(max(1,min(500,(int)$this->option('limit'))))->get();
+         foreach ($rows as $row) {
+             PublicIndexProjection::refresh((int)$row->job_id);
+diff --git a/compose.ai-integration.yml b/compose.ai-integration.yml
+new file mode 100644
+index 0000000..4f2f9d6
+--- /dev/null
++++ b/compose.ai-integration.yml
+@@ -0,0 +1,25 @@
++# Add alongside the existing compose stack and production overrides as applicable.
++x-ai-env: &ai-env
++  AIENGINE_ENABLED: ${AIENGINE_ENABLED:-false}
++  AIENGINE_URL: http://aiengine-private:8000
++  AIENGINE_SERVICE_SECRET: ${AIENGINE_SERVICE_SECRET:?set service secret}
++  AIENGINE_ALLOW_PRIVATE_TEXT: "false"
++  AIENGINE_DOCUMENTS_ENABLED: ${AIENGINE_DOCUMENTS_ENABLED:-false}
++  AIENGINE_INDEX_EVENTS_ENABLED: ${AIENGINE_INDEX_EVENTS_ENABLED:-false}
++  AIENGINE_OUTBOX_ENABLED: ${AIENGINE_OUTBOX_ENABLED:-false}
++  AIENGINE_APPROVALS_ENABLED: ${AIENGINE_APPROVALS_ENABLED:-false}
++  AIENGINE_VECTORS_ENABLED: ${AIENGINE_VECTORS_ENABLED:-false}
++services:
++  app:
++    environment: *ai-env
++    networks: [backend, edge, ai_integration]
++  horizon:
++    environment: *ai-env
++    networks: [backend, ai_integration]
++  scheduler:
++    environment: *ai-env
++    networks: [backend, ai_integration]
++networks:
++  ai_integration:
++    external: true
++    name: ${AI_NETWORK:-ai-integration}
+diff --git a/docs/AI-STAGING.md b/docs/AI-STAGING.md
+new file mode 100644
+index 0000000..f4f854e
+--- /dev/null
++++ b/docs/AI-STAGING.md
+@@ -0,0 +1,2 @@
++# JobPortal and AIEngine staging integration
++Apply all ordered patches and review existing JobPortal production deployment configuration. On the same host create the shared network once (docker network create ai-integration); start AIEngine first with staging overlay. Set AIENGINE_SERVICE_SECRET to the exact jobportal entry in AIEngine SERVICE_SECRETS; never include it in Vite or Next.js public variables. Keep private text false; use synthetic public data. Combine compose.yml, existing appropriate deployment overlays, and compose.ai-integration.yml (last) with docker compose -f compose.yml -f compose.ai-integration.yml config --quiet; configure required existing database/Redis/Reverb env. The base compose hosts a local Laravel development server; do not expose it publicly. Use established production PHP-FPM/Nginx deployment, check service names and network before adopting overlay. Rebuild app, run migrations, start Horizon and scheduler with same env; check AI readiness from app container using HTTP and check php artisan schedule:list. Start with AIENGINE_ENABLED and AIENGINE_OUTBOX_ENABLED only after confirming budget/DeepSeek flags and prices; enable vectors/indexing after public schema setup. Check canonical public job visibility, tenant policies, queue replay, and no paid duplicates. Browser and Next.js continue to use Laravel, never AIEngine directly. Do not expose worker, DB, Redis or FastAPI ports. Existing SSL/session/CSRF/CORS settings should be verified on staging domain. Back up MySQL and storage before release with approved encrypted off-host backup and verify restoration separately. No AWS resource or public DNS change has been performed.
+diff --git a/frontend/react/node_modules b/frontend/react/node_modules
+new file mode 120000
+index 0000000..8ae2d77
+--- /dev/null
++++ b/frontend/react/node_modules
+@@ -0,0 +1 @@
++/workspace/scratch/cf25e33bcf68/repo/frontend/react/node_modules
+\ No newline at end of file

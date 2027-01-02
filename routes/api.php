@@ -9,6 +9,7 @@ use App\Http\Middleware\VerifyPartnerToken;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->name('api.v1.')->middleware('throttle:public-api')->group(function () {
+    Route::get('seo/page', [\App\Http\Controllers\Seo\PublicSeoController::class, 'metadata'])->name('seo.page');
     Route::get('search/jobs', \App\Http\Controllers\Api\V1\JobSearchController::class)->name('search.jobs');
     Route::get('jobs', [JobController::class, 'index'])->name('jobs.index');
     Route::get('jobs/{job}', [JobController::class, 'show'])->whereNumber('job')->name('jobs.show');
@@ -135,4 +136,28 @@ Route::prefix('v1/spa')->middleware([
         Route::get('payments/{order}', [$payment, 'show'])->whereUuid('order');
         Route::post('payments/{order}/reconcile', [$payment, 'reconcile'])->whereUuid('order');
     });
+});
+
+// AIEngine drafts are session-only, with company policy checks on submit and poll.
+Route::prefix('v1/spa')->middleware([
+    'auth:sanctum', 'throttle:private-api', EnsureSanctumAccount::class.':profile:read',
+    \App\Http\Middleware\EnsureSpaSession::class,
+])->group(function () {
+    Route::post('companies/{company}/ai/requests', [\App\Http\Controllers\Api\V1\AIEngineController::class,'store'])
+        ->middleware('throttle:5,1')->whereNumber('company');
+    Route::get('companies/{company}/ai/requests/{id}', [\App\Http\Controllers\Api\V1\AIEngineController::class,'show'])
+        ->whereNumber('company')->whereUuid('id');
+});
+
+Route::prefix('v1/spa')->middleware([
+    'auth:sanctum','throttle:private-api', EnsureSanctumAccount::class.':profile:read',
+    \App\Http\Middleware\EnsureSpaSession::class,'throttle:10,1',
+])->group(function () {
+    Route::post('ai/jobs/search',[\App\Http\Controllers\Api\V1\AIVectorController::class,'search']);
+    Route::post('companies/{company}/ai/applications/{application}/evidence',[\App\Http\Controllers\Api\V1\AIVectorController::class,'evidence'])->whereNumber('company')->whereNumber('application');
+    Route::post('companies/{company}/ai/knowledge',[\App\Http\Controllers\Api\V1\AIVectorController::class,'answer'])->whereNumber('company');
+});
+
+Route::prefix('v1/spa')->middleware(['auth:sanctum','throttle:private-api', EnsureSanctumAccount::class.':profile:read', \App\Http\Middleware\EnsureSpaSession::class,'throttle:3,1'])->group(function () {
+    Route::post('companies/{company}/ai/documents/extract',[\App\Http\Controllers\Api\V1\AIDocumentController::class,'extract'])->whereNumber('company');
 });

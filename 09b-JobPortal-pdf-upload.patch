@@ -1,0 +1,113 @@
+diff --git a/app/Http/Controllers/Api/V1/AIDocumentController.php b/app/Http/Controllers/Api/V1/AIDocumentController.php
+new file mode 100644
+index 0000000..9461789
+--- /dev/null
++++ b/app/Http/Controllers/Api/V1/AIDocumentController.php
+@@ -0,0 +1,26 @@
++<?php
++namespace App\Http\Controllers\Api\V1;
++
++use App\Models\Company;
++use App\Services\AI\AIEngineClient;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Gate;
++use Illuminate\Support\Str;
++
++final class AIDocumentController
++{
++    public function extract(Request $request, Company $company, AIEngineClient $client)
++    {
++        abort_unless(config('ai_engine.enabled') && config('ai_engine.documents'),404);
++        Gate::authorize('viewRecruitment',$company);
++        $request->validate(['pdf'=>'required|file|mimetypes:application/pdf|max:4882','approved_synthetic'=>'required|accepted']);
++        $data=file_get_contents($request->file('pdf')->getRealPath());
++        abort_unless(is_string($data) && strlen($data)<=5000000 && str_starts_with($data,'%PDF-'),422);
++        try {
++            $result=$client->call('/v1/documents/extract',(string)$company->id,(string)$request->user()->id,'document:extract',
++                ['pdf_b64'=>base64_encode($data)],(string)Str::uuid(),110);
++        } catch (\Throwable $e) { abort(503,'Extraction unavailable. Use text input or retry later.'); }
++        Gate::authorize('viewRecruitment',$company);
++        return response()->json($result)->header('Cache-Control','no-store');
++    }
++}
+diff --git a/app/Services/AI/AIEngineClient.php b/app/Services/AI/AIEngineClient.php
+index 9ee2116..3dd840b 100644
+--- a/app/Services/AI/AIEngineClient.php
++++ b/app/Services/AI/AIEngineClient.php
+@@ -7,7 +7,7 @@
+ 
+ final class AIEngineClient
+ {
+-    public function call(string $path, string $tenant, string $actor, string $scope, array $payload, string $key): array
++    public function call(string $path, string $tenant, string $actor, string $scope, array $payload, string $key, int $timeout = 45): array
+     {
+         $secret = (string) config('ai_engine.secret');
+         if (!config('ai_engine.enabled') || strlen($secret) < 32) {
+@@ -22,7 +22,7 @@ public function call(string $path, string $tenant, string $actor, string $scope,
+         $sig = $b64(hash_hmac('sha256', $head.'.'.$body, $secret, true));
+         $response = Http::baseUrl(rtrim((string) config('ai_engine.url'), '/'))
+             ->withToken($head.'.'.$body.'.'.$sig)->acceptJson()
+-            ->withHeaders(['Idempotency-Key'=>$key])->connectTimeout(3)->timeout(45)
++            ->withHeaders(['Idempotency-Key'=>$key])->connectTimeout(3)->timeout($timeout)
+             ->withOptions(['allow_redirects'=>false])->post($path, $payload);
+         if (!$response->successful() || !is_array($response->json())) {
+             throw new RuntimeException('AI request failed: '.$response->status());
+diff --git a/config/ai_engine.php b/config/ai_engine.php
+index 2d8ca8d..d12092e 100644
+--- a/config/ai_engine.php
++++ b/config/ai_engine.php
+@@ -4,5 +4,6 @@
+     'url' => env('AIENGINE_URL', 'http://127.0.0.1:8010'),
+     'secret' => env('AIENGINE_SERVICE_SECRET'),
+     'private_text' => env('AIENGINE_ALLOW_PRIVATE_TEXT', false),
++    'documents' => env('AIENGINE_DOCUMENTS_ENABLED', false),
+     'vectors' => env('AIENGINE_VECTORS_ENABLED', false),
+ ];
+diff --git a/frontend/react/src/features/ai/AIDraftPanel.tsx b/frontend/react/src/features/ai/AIDraftPanel.tsx
+index 5a70499..58403a7 100644
+--- a/frontend/react/src/features/ai/AIDraftPanel.tsx
++++ b/frontend/react/src/features/ai/AIDraftPanel.tsx
+@@ -14,6 +14,8 @@ export function AIDraftPanel({companyId, initialTitle = ''}:{companyId:number;in
+   const [state,setState]=useState<z.infer<typeof stateSchema>>()
+   const [error,setError]=useState('')
+   const [busy,setBusy]=useState(false)
++  const [pdf,setPdf]=useState<File | null>(null)
++  const [approved,setApproved]=useState(false)
+   const key=useRef<string | null>(null)
+   const path='/api/v1/spa/companies/'+companyId+'/ai/requests'
+   useEffect(()=>{
+@@ -31,6 +33,22 @@ export function AIDraftPanel({companyId, initialTitle = ''}:{companyId:number;in
+   return <section className="space-y-2 rounded border p-4">
+     <h3 className="font-semibold">{t('AI drafts (review required)')}</h3>
+     <p>{t('Use synthetic or approved redacted text only. Nothing is saved to the job automatically.')}</p>
++    {import.meta.env.VITE_AIENGINE_DOCUMENTS_ENABLED === 'true' && <div className="border rounded p-2 space-y-2">
++      <p>Extract a synthetic or approved redacted PDF locally. Review and remove identifiers before generating a draft.</p>
++      <input type="file" accept="application/pdf" disabled={pending} onChange={e=>setPdf(e.target.files?.[0]??null)} />
++      <label><input type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)} /> Approved synthetic/redacted PDF</label>
++      <button type="button" disabled={!pdf||!approved||pending} onClick={async()=>{
++        if(!pdf)return
++        setBusy(true);setError('')
++        try {
++          const body=new FormData();body.append('pdf',pdf);body.append('approved_synthetic','1')
++          await api.get('/sanctum/csrf-cookie')
++          const r=await api.post('/api/v1/spa/companies/'+companyId+'/ai/documents/extract',body,{timeout:120000})
++          const value=z.object({pages:z.array(z.object({page:z.number(),text:z.string(),mode:z.string()}))}).parse(r.data)
++          setText(value.pages.map(p=>'[page '+p.page+' '+p.mode+'] '+p.text).join('\n').slice(0,12000));setFeature('resume-parse');key.current=null
++        }catch(e){setError(errorText(e))}finally{setBusy(false);setPdf(null);setApproved(false)}
++      }}>Extract and review</button>
++    </div>}
+     <form className="space-y-2" onSubmit={async e=>{
+       e.preventDefault();setBusy(true);setError('');setState(undefined)
+       try {
+diff --git a/routes/api.php b/routes/api.php
+index a906e1d..b0cbf02 100644
+--- a/routes/api.php
++++ b/routes/api.php
+@@ -156,3 +156,7 @@
+     Route::post('companies/{company}/ai/applications/{application}/evidence',[\App\Http\Controllers\Api\V1\AIVectorController::class,'evidence'])->whereNumber('company')->whereNumber('application');
+     Route::post('companies/{company}/ai/knowledge',[\App\Http\Controllers\Api\V1\AIVectorController::class,'answer'])->whereNumber('company');
+ });
++
++Route::prefix('v1/spa')->middleware(['auth:sanctum','throttle:private-api', EnsureSanctumAccount::class.':profile:read', \App\Http\Middleware\EnsureSpaSession::class,'throttle:3,1'])->group(function () {
++    Route::post('companies/{company}/ai/documents/extract',[\App\Http\Controllers\Api\V1\AIDocumentController::class,'extract'])->whereNumber('company');
++});

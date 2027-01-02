@@ -1,0 +1,133 @@
+diff --git a/app/Console/Commands/DispatchAIOutbox.php b/app/Console/Commands/DispatchAIOutbox.php
+new file mode 100644
+index 0000000..6912135
+--- /dev/null
++++ b/app/Console/Commands/DispatchAIOutbox.php
+@@ -0,0 +1,33 @@
++<?php
++namespace App\Console\Commands;
++use App\Jobs\RunAIEngineRequest;
++use Illuminate\Console\Command;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Str;
++final class DispatchAIOutbox extends Command {
++    protected $signature='ai:dispatch-outbox {--limit=100}';
++    protected $description='Deliver committed AI requests with bounded at-least-once dispatch';
++    public function handle(): int {
++        if (!config('ai_engine.enabled')||!config('ai_engine.outbox'))return self::SUCCESS;
++        for($i=0;$i<max(1,min(500,(int)$this->option('limit')));$i++){
++            $row=DB::transaction(function(){
++                $r=DB::table('ai_outbox')->where('available_at','<=',now())->where(function($q){
++                    $q->where('status','pending')->orWhere(fn($q)=>$q->where('status','claimed')->where('lease_until','<',now()));
++                })->orderBy('available_at')->lockForUpdate()->first();
++                if(!$r)return null;
++                $token=(string)Str::uuid();
++                DB::table('ai_outbox')->where('request_id',$r->request_id)->update(['status'=>'claimed','lease'=>$token,'lease_until'=>now()->addMinutes(5),'attempts'=>$r->attempts+1,'updated_at'=>now()]);
++                $r->lease=$token;return $r;
++            });
++            if(!$row)break;
++            $query=DB::table('ai_outbox')->where('request_id',$row->request_id)->where('lease',$row->lease);
++            try {
++                RunAIEngineRequest::dispatch($row->request_id);
++                $query->update(['status'=>'delivered','lease'=>null,'lease_until'=>null,'updated_at'=>now()]);
++            }catch(\Throwable $e){
++                $query->update(['status'=>$row->attempts>=9?'dead':'pending','available_at'=>now()->addSeconds(min(3600,30*(2**min($row->attempts,7)))),'lease'=>null,'lease_until'=>null,'updated_at'=>now()]);
++            }
++        }
++        return self::SUCCESS;
++    }
++}
+diff --git a/app/Console/Commands/MaintainAIEngineRequests.php b/app/Console/Commands/MaintainAIEngineRequests.php
+index 42c3131..2c780a1 100644
+--- a/app/Console/Commands/MaintainAIEngineRequests.php
++++ b/app/Console/Commands/MaintainAIEngineRequests.php
+@@ -15,8 +15,8 @@ public function handle(): int {
+         // after 30 minutes no result should still be in progress.
+         $stalled=AIEngineRequest::query()->whereIn('status',['queued','running'])
+             ->where('updated_at','<',now()->subMinutes(30))
+-            ->update(['status'=>'failed','payload'=>null,'result'=>null,'updated_at'=>now()]);
+-        $deleted=AIEngineRequest::query()->whereIn('status',['succeeded','failed'])
++            ->update(['status'=>'unknown','payload'=>null,'result'=>null,'updated_at'=>now()]);
++        $deleted=AIEngineRequest::query()->whereIn('status',['succeeded','failed','unknown'])
+             ->where('updated_at','<',now()->subDays($days))->delete();
+         $this->info("Expired {$stalled}; removed {$deleted} old requests.");
+         return self::SUCCESS;
+diff --git a/app/Http/Controllers/Api/V1/AIEngineController.php b/app/Http/Controllers/Api/V1/AIEngineController.php
+index aa8aa6f..eecfb74 100644
+--- a/app/Http/Controllers/Api/V1/AIEngineController.php
++++ b/app/Http/Controllers/Api/V1/AIEngineController.php
+@@ -43,7 +43,10 @@ public function store(Request $request, Company $company)
+                 'id'=>(string)Str::uuid(),'input_hash'=>$hash,'payload'=>$payload,'status'=>'queued',
+             ]);
+             abort_unless(hash_equals($row->input_hash,$hash),409);
+-            if ($row->wasRecentlyCreated) RunAIEngineRequest::dispatch($row->id)->afterCommit();
++            if ($row->wasRecentlyCreated) {
++                if (config('ai_engine.outbox')) DB::table('ai_outbox')->insert(['request_id'=>$row->id,'status'=>'pending','available_at'=>now(),'created_at'=>now(),'updated_at'=>now()]);
++                else RunAIEngineRequest::dispatch($row->id)->afterCommit();
++            }
+             return $row;
+         });
+         return response()->json(['id'=>$row->id,'status'=>$row->status],202);
+diff --git a/app/Jobs/RunAIEngineRequest.php b/app/Jobs/RunAIEngineRequest.php
+index 9f49f8a..f0f8ea7 100644
+--- a/app/Jobs/RunAIEngineRequest.php
++++ b/app/Jobs/RunAIEngineRequest.php
+@@ -38,13 +38,13 @@ public function handle(AIEngineClient $client): void
+             AIEngineRequest::query()->whereKey($row->id)->where('status','running')
+                 ->update(['status'=>'succeeded','result'=>$row->getAttributes()['result'],'payload'=>null]);
+         } catch (Throwable $e) {
+-            AIEngineRequest::query()->whereKey($row->id)->where('status','running')->update(['status'=>'failed','payload'=>null,'result'=>null]);
++            AIEngineRequest::query()->whereKey($row->id)->where('status','running')->update(['status'=>'unknown','payload'=>null,'result'=>null]);
+             // Do not log provider response bodies or document text.
+         }
+     }
+     public function failed(?Throwable $e): void
+     {
+         AIEngineRequest::query()->whereKey($this->requestId)->whereIn('status',['queued','running'])
+-            ->update(['status'=>'failed','payload'=>null,'result'=>null]);
++            ->update(['status'=>'unknown','payload'=>null,'result'=>null]);
+     }
+ }
+diff --git a/config/ai_engine.php b/config/ai_engine.php
+index 1c25a99..b8e3a65 100644
+--- a/config/ai_engine.php
++++ b/config/ai_engine.php
+@@ -6,5 +6,6 @@
+     'private_text' => env('AIENGINE_ALLOW_PRIVATE_TEXT', false),
+     'documents' => env('AIENGINE_DOCUMENTS_ENABLED', false),
+     'index_events' => env('AIENGINE_INDEX_EVENTS_ENABLED', false),
++    'outbox' => env('AIENGINE_OUTBOX_ENABLED', false),
+     'vectors' => env('AIENGINE_VECTORS_ENABLED', false),
+ ];
+diff --git a/database/migrations/2026_12_29_000003_create_ai_outbox.php b/database/migrations/2026_12_29_000003_create_ai_outbox.php
+new file mode 100644
+index 0000000..1caba04
+--- /dev/null
++++ b/database/migrations/2026_12_29_000003_create_ai_outbox.php
+@@ -0,0 +1,14 @@
++<?php
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++return new class extends Migration {
++    public function up(): void {
++        Schema::create('ai_outbox',function(Blueprint $t){
++            $t->uuid('request_id')->primary();$t->string('status',20)->default('pending')->index();
++            $t->unsignedInteger('attempts')->default(0);$t->timestamp('available_at')->index();
++            $t->uuid('lease')->nullable();$t->timestamp('lease_until')->nullable();$t->timestamps();
++        });
++    }
++    public function down(): void {Schema::dropIfExists('ai_outbox');}
++};
+diff --git a/routes/console.php b/routes/console.php
+index 4a4145e..46c2a5d 100644
+--- a/routes/console.php
++++ b/routes/console.php
+@@ -44,3 +44,7 @@
+     Schedule::command('ai:index-events')->everyMinute()->onOneServer()->withoutOverlapping(10);
+     Schedule::command('ai:index-events --reconcile')->everyFiveMinutes()->onOneServer()->withoutOverlapping(30);
+ }
++
++if (config('ai_engine.outbox')) {
++    Schedule::command('ai:dispatch-outbox')->everyMinute()->onOneServer()->withoutOverlapping(10);
++}

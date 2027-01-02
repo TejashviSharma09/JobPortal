@@ -47,6 +47,7 @@ class AppServiceProvider extends ServiceProvider
         // automatic model serialization/observer writes.
         \App\Models\Job::disableSearchSyncing();
         \App\Models\Job::observe(\App\Observers\PublicJobSearchObserver::class);
+        \App\Models\Job::observe(\App\Observers\JobSeoObserver::class);
 
         Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);
         Passport::tokensCan([

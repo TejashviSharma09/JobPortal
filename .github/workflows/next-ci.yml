@@ -1,0 +1,33 @@
+name: Next.js CI
+on:
+  push:
+    branches: [main]
+    paths: ['frontend/next/**', 'frontend/react/src/lib/api/**', 'frontend/shared/**', '.github/workflows/next-ci.yml']
+  pull_request:
+    paths: ['frontend/next/**', 'frontend/react/src/lib/api/**', 'frontend/shared/**', '.github/workflows/next-ci.yml']
+permissions:
+  contents: read
+jobs:
+  next:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend/next
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/next/package-lock.json
+      - name: Check shared contract snapshots
+        run: |
+          node ../shared/sync-contracts.mjs --check
+      - run: npm ci
+      - run: npm run check
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+      - run: docker build -t jobportal-next:ci .

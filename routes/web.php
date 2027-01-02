@@ -40,6 +40,16 @@ use App\Http\Controllers\MyJobApplicationController;
 use App\Http\Controllers\ProfileController;
 use Illuminate\Support\Facades\Route;
 
+// Public SEO data and React's first-response HTML; no authenticated records.
+Route::get('seo/render/{path}', [\App\Http\Controllers\Seo\PublicSeoController::class, 'render'])
+    ->where('path', '.*')->middleware('throttle:public-api');
+Route::get('seo/robots.txt', [\App\Http\Controllers\Seo\PublicSeoController::class, 'robots']);
+Route::get('seo/sitemap.xml', [\App\Http\Controllers\Seo\PublicSeoController::class, 'sitemap'])->middleware('throttle:public-api');
+Route::get('seo/sitemap-{type}-{page}.xml', [\App\Http\Controllers\Seo\PublicSeoController::class, 'urls'])
+    ->whereIn('type', ['jobs', 'companies'])->whereNumber('page')->middleware('throttle:public-api');
+Route::get('seo/sitemap-{type}.xml', [\App\Http\Controllers\Seo\PublicSeoController::class, 'urls'])
+    ->whereIn('type', ['pages'])->middleware('throttle:public-api');
+
 // Route::redirect("", "jobs");
 Route::get("", fn() => to_route("jobs.index"));
 Route::get('companies/{company}/google-reviews', [\App\Http\Controllers\CompanyGoogleController::class, 'reviews'])

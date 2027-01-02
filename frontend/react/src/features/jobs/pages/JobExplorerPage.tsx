@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { SemanticJobsPanel } from '@/features/ai/SemanticJobsPanel'
 import { useSearchParams, Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -120,6 +121,7 @@ export function JobExplorerPage() {
           </div>
         </CardContent>
       </Card>
+      {import.meta.env.VITE_AIENGINE_VECTORS_ENABLED === 'true' && <SemanticJobsPanel />}
       <QueryState pending={jobs.isPending} error={jobs.error} retry={() => void jobs.refetch()} />
       {jobs.data && (
         <>

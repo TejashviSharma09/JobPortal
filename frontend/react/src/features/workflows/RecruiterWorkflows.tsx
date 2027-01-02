@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { AIDraftPanel } from '@/features/ai/AIDraftPanel'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { z } from 'zod'
 import { envelope, paginated } from '@/lib/api/client'
@@ -66,6 +67,7 @@ function JobForm({
   const path = '/jobs' + (job ? '/' + job.id : '')
   return (
     <Panel title={job ? 'Edit job' : 'Create job'}>
+      {import.meta.env.VITE_AIENGINE_ENABLED === 'true' && <AIDraftPanel companyId={companyId} initialTitle={job?.title} />}
       <label>
         {t('Skills')}
         <select

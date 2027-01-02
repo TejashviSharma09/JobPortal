@@ -1,0 +1,32 @@
+diff --git a/app/Services/AI/AIEngineClient.php b/app/Services/AI/AIEngineClient.php
+index 3dd840b..7b069b7 100644
+--- a/app/Services/AI/AIEngineClient.php
++++ b/app/Services/AI/AIEngineClient.php
+@@ -3,6 +3,7 @@
+ namespace App\Services\AI;
+ 
+ use Illuminate\Support\Facades\Http;
++use Illuminate\Support\Facades\Log;
+ use RuntimeException;
+ 
+ final class AIEngineClient
+@@ -20,10 +21,18 @@ public function call(string $path, string $tenant, string $actor, string $scope,
+             'scope'=>[$scope], 'iat'=>time(), 'exp'=>time()+90,
+         ], JSON_THROW_ON_ERROR));
+         $sig = $b64(hash_hmac('sha256', $head.'.'.$body, $secret, true));
++        // Do not propagate untrusted baggage or user identifiers.
++        $traceId = bin2hex(random_bytes(16));
++        $parent = request()->header("traceparent", "");
++        if (is_string($parent) && preg_match("/^00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/D", $parent, $matches) && $matches[1] !== str_repeat("0", 32)) {
++            $traceId = $matches[1];
++        }
++        $traceparent = "00-".$traceId."-".bin2hex(random_bytes(8)).(random_int(1,10) === 1 ? "-01" : "-00");
+         $response = Http::baseUrl(rtrim((string) config('ai_engine.url'), '/'))
+             ->withToken($head.'.'.$body.'.'.$sig)->acceptJson()
+-            ->withHeaders(['Idempotency-Key'=>$key])->connectTimeout(3)->timeout($timeout)
++            ->withHeaders(['Idempotency-Key'=>$key, 'traceparent'=>$traceparent])->connectTimeout(3)->timeout($timeout)
+             ->withOptions(['allow_redirects'=>false])->post($path, $payload);
++        Log::info("ai_gateway_response", ["trace_id"=>$traceId, "status"=>$response->status()]);
+         if (!$response->successful() || !is_array($response->json())) {
+             throw new RuntimeException('AI request failed: '.$response->status());
+         }

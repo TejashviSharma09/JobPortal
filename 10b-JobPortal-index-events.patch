@@ -1,0 +1,138 @@
+diff --git a/app/Console/Commands/DispatchAIJobIndex.php b/app/Console/Commands/DispatchAIJobIndex.php
+new file mode 100644
+index 0000000..4602461
+--- /dev/null
++++ b/app/Console/Commands/DispatchAIJobIndex.php
+@@ -0,0 +1,33 @@
++<?php
++namespace App\Console\Commands;
++use App\Models\Job;
++use App\Services\AI\{AIEngineClient,PublicIndexProjection,PublicJobDocument};
++use Illuminate\Console\Command;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Str;
++final class DispatchAIJobIndex extends Command {
++    protected $signature='ai:index-events {--reconcile} {--limit=100}';
++    protected $description='Deliver pending public-job projections; reconciliation repairs bulk updates and expiry';
++    public function handle(AIEngineClient $client): int {
++        if (!config('ai_engine.index_events')) return self::SUCCESS;
++        if ($this->option('reconcile')) {
++            Job::withTrashed()->select('id')->chunkById(200,fn($rows)=>$rows->each(fn($j)=>PublicIndexProjection::refresh((int)$j->id)));
++            DB::table('ai_job_projections')->select('job_id')->chunkById(200,fn($rows)=>$rows->each(fn($r)=>PublicIndexProjection::refresh((int)$r->job_id)),'job_id');
++        }
++        $rows=DB::table('ai_job_projections')->where('pending',true)->where('sequence','>',0)->orderBy('updated_at')->limit(max(1,min(500,(int)$this->option('limit'))))->get();
++        foreach ($rows as $row) {
++            PublicIndexProjection::refresh((int)$row->job_id);
++            $current=DB::table('ai_job_projections')->where('job_id',$row->job_id)->first();
++            $job=Job::query()->publiclyVisible()->find($row->job_id);
++            $doc=$job?PublicJobDocument::from($job):null;
++            if (($doc['revision']??hash('sha256','deleted'))!==$current->fingerprint) continue;
++            try {
++                $client->call('/v1/index/public-job','public','indexer','vector:write',
++                    ['source_id'=>(string)$row->job_id,'sequence'=>(int)$current->sequence,'document'=>$doc],(string)Str::uuid(),110);
++                DB::table('ai_job_projections')->where('job_id',$row->job_id)->where('sequence',$current->sequence)
++                    ->update(['pending'=>false,'delivered'=>$current->sequence,'updated_at'=>now()]);
++            } catch (\Throwable $e) { $this->warn('Index delivery pending; will retry.'); }
++        }
++        return self::SUCCESS;
++    }
++}
+diff --git a/app/Observers/AIJobIndexObserver.php b/app/Observers/AIJobIndexObserver.php
+new file mode 100644
+index 0000000..0f71418
+--- /dev/null
++++ b/app/Observers/AIJobIndexObserver.php
+@@ -0,0 +1,9 @@
++<?php
++namespace App\Observers;
++use App\Models\Job;
++use App\Services\AI\PublicIndexProjection;
++final class AIJobIndexObserver {
++    public function saved(Job $job): void {PublicIndexProjection::refresh((int)$job->id);}
++    public function deleted(Job $job): void {PublicIndexProjection::refresh((int)$job->id);}
++    public function restored(Job $job): void {PublicIndexProjection::refresh((int)$job->id);}
++}
+diff --git a/app/Providers/AppServiceProvider.php b/app/Providers/AppServiceProvider.php
+index 14badf7..d8d3689 100644
+--- a/app/Providers/AppServiceProvider.php
++++ b/app/Providers/AppServiceProvider.php
+@@ -48,6 +48,8 @@ public function boot(): void
+         \App\Models\Job::disableSearchSyncing();
+         \App\Models\Job::observe(\App\Observers\PublicJobSearchObserver::class);
+ 
++        \App\Models\Job::observe(\App\Observers\AIJobIndexObserver::class);
++
+         Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);
+         Passport::tokensCan([
+             AccountTokens::PARTNER_JOBS => 'Read authorized company job listings',
+diff --git a/app/Services/AI/PublicIndexProjection.php b/app/Services/AI/PublicIndexProjection.php
+new file mode 100644
+index 0000000..071da04
+--- /dev/null
++++ b/app/Services/AI/PublicIndexProjection.php
+@@ -0,0 +1,18 @@
++<?php
++namespace App\Services\AI;
++use App\Models\Job;
++use Illuminate\Support\Facades\DB;
++
++final class PublicIndexProjection {
++    public static function refresh(int $id): void {
++        if (!config('ai_engine.index_events')) return;
++        DB::transaction(function() use($id){
++            DB::table('ai_job_projections')->insertOrIgnore(['job_id'=>$id,'created_at'=>now(),'updated_at'=>now()]);
++            $r=DB::table('ai_job_projections')->where('job_id',$id)->lockForUpdate()->first();
++            $job=Job::query()->publiclyVisible()->find($id);
++            $hash=$job?PublicJobDocument::from($job)['revision']:hash('sha256','deleted');
++            if ($hash!==$r->fingerprint) DB::table('ai_job_projections')->where('job_id',$id)
++                ->update(['fingerprint'=>$hash,'sequence'=>$r->sequence+1,'pending'=>true,'updated_at'=>now()]);
++        });
++    }
++}
+diff --git a/config/ai_engine.php b/config/ai_engine.php
+index d12092e..1c25a99 100644
+--- a/config/ai_engine.php
++++ b/config/ai_engine.php
+@@ -5,5 +5,6 @@
+     'secret' => env('AIENGINE_SERVICE_SECRET'),
+     'private_text' => env('AIENGINE_ALLOW_PRIVATE_TEXT', false),
+     'documents' => env('AIENGINE_DOCUMENTS_ENABLED', false),
++    'index_events' => env('AIENGINE_INDEX_EVENTS_ENABLED', false),
+     'vectors' => env('AIENGINE_VECTORS_ENABLED', false),
+ ];
+diff --git a/database/migrations/2026_12_29_000002_create_ai_job_projections.php b/database/migrations/2026_12_29_000002_create_ai_job_projections.php
+new file mode 100644
+index 0000000..596c045
+--- /dev/null
++++ b/database/migrations/2026_12_29_000002_create_ai_job_projections.php
+@@ -0,0 +1,17 @@
++<?php
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++return new class extends Migration {
++    public function up(): void {
++        Schema::create('ai_job_projections',function(Blueprint $t){
++            $t->unsignedBigInteger('job_id')->primary();
++            $t->unsignedBigInteger('sequence')->default(0);
++            $t->string('fingerprint',64)->default('');
++            $t->unsignedBigInteger('delivered')->default(0);
++            $t->boolean('pending')->default(true)->index();
++            $t->timestamps();
++        });
++    }
++    public function down(): void {Schema::dropIfExists('ai_job_projections');}
++};
+diff --git a/routes/console.php b/routes/console.php
+index ec8baf1..4a4145e 100644
+--- a/routes/console.php
++++ b/routes/console.php
+@@ -39,3 +39,8 @@
+     Schedule::command('horizon:snapshot')->everyFiveMinutes()
+         ->withoutOverlapping(4)->onOneServer();
+ }
++
++if (config('ai_engine.index_events')) {
++    Schedule::command('ai:index-events')->everyMinute()->onOneServer()->withoutOverlapping(10);
++    Schedule::command('ai:index-events --reconcile')->everyFiveMinutes()->onOneServer()->withoutOverlapping(30);
++}

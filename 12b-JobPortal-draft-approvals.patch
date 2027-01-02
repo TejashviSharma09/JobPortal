@@ -1,0 +1,136 @@
+diff --git a/app/Http/Controllers/Api/V1/AIDraftApprovalController.php b/app/Http/Controllers/Api/V1/AIDraftApprovalController.php
+new file mode 100644
+index 0000000..041e313
+--- /dev/null
++++ b/app/Http/Controllers/Api/V1/AIDraftApprovalController.php
+@@ -0,0 +1,42 @@
++<?php
++namespace App\Http\Controllers\Api\V1;
++use App\Models\{Company,AIEngineRequest};
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\{DB,Gate,Crypt};
++use Illuminate\Support\Str;
++final class AIDraftApprovalController {
++    private function guard(Company $company): void {
++        abort_unless(config('ai_engine.enabled')&&config('ai_engine.approvals'),404);
++        Gate::authorize('viewRecruitment',$company);
++    }
++    private function draft(Request $r,Company $company,string $id): AIEngineRequest {
++        return AIEngineRequest::query()->where('company_id',$company->id)->where('user_id',$r->user()->id)
++            ->where('status','succeeded')->whereIn('feature',['job-description','interview-questions'])->findOrFail($id);
++    }
++    public function propose(Request $request,Company $company,string $id) {
++        $this->guard($company);$draft=$this->draft($request,$company,$id);
++        $hash=hash('sha256',json_encode($draft->result,JSON_THROW_ON_ERROR));
++        DB::table('ai_draft_approvals')->insertOrIgnore(['id'=>(string)Str::uuid(),'request_id'=>$id,'company_id'=>$company->id,'user_id'=>$request->user()->id,
++            'fingerprint'=>$hash,'status'=>'pending','expires_at'=>now()->addMinutes(30),'created_at'=>now(),'updated_at'=>now()]);
++        $row=DB::table('ai_draft_approvals')->where('request_id',$id)->where('company_id',$company->id)->where('user_id',$request->user()->id)->first();
++        abort_unless($row&&hash_equals($row->fingerprint,$hash),409);
++        return response()->json(['id'=>$row->id,'fingerprint'=>$hash,'status'=>$row->status,'expires_at'=>$row->expires_at,'action'=>'save_internal_reviewed_draft','preview'=>$draft->result]);
++    }
++    public function decide(Request $request,Company $company,string $approval) {
++        $this->guard($company);
++        $v=$request->validate(['fingerprint'=>'required|string|size:64','decision'=>'required|in:approve,reject']);
++        return DB::transaction(function()use($request,$company,$approval,$v){
++            $row=DB::table('ai_draft_approvals')->where('id',$approval)->where('company_id',$company->id)->where('user_id',$request->user()->id)->lockForUpdate()->first();
++            abort_unless($row,404);abort_unless(hash_equals($row->fingerprint,$v['fingerprint']),409);
++            if($row->status==='executed'||$row->status==='rejected')return response()->json(['status'=>$row->status]);
++            abort_unless($row->status==='pending'&&now()->lt(\Illuminate\Support\Carbon::parse($row->expires_at)),409);
++            $this->guard($company);
++            $draft=$this->draft($request,$company,$row->request_id);
++            abort_unless(hash_equals($row->fingerprint,hash('sha256',json_encode($draft->result,JSON_THROW_ON_ERROR))),409);
++            $status=$v['decision']==='approve'?'executed':'rejected';
++            if($status==='executed') DB::table('ai_reviewed_drafts')->insert(['approval_id'=>$row->id,'company_id'=>$company->id,'user_id'=>$request->user()->id,'draft'=>Crypt::encryptString(json_encode($draft->result,JSON_THROW_ON_ERROR)),'created_at'=>now(),'updated_at'=>now()]);
++            DB::table('ai_draft_approvals')->where('id',$approval)->update(['status'=>$status,'decided_at'=>now(),'updated_at'=>now()]);
++            return response()->json(['status'=>$status]);
++        });
++    }
++}
+diff --git a/config/ai_engine.php b/config/ai_engine.php
+index b8e3a65..0635c0a 100644
+--- a/config/ai_engine.php
++++ b/config/ai_engine.php
+@@ -7,5 +7,6 @@
+     'documents' => env('AIENGINE_DOCUMENTS_ENABLED', false),
+     'index_events' => env('AIENGINE_INDEX_EVENTS_ENABLED', false),
+     'outbox' => env('AIENGINE_OUTBOX_ENABLED', false),
++    'approvals' => env('AIENGINE_APPROVALS_ENABLED', false),
+     'vectors' => env('AIENGINE_VECTORS_ENABLED', false),
+ ];
+diff --git a/database/migrations/2026_12_29_000004_create_ai_draft_approvals.php b/database/migrations/2026_12_29_000004_create_ai_draft_approvals.php
+new file mode 100644
+index 0000000..723bdab
+--- /dev/null
++++ b/database/migrations/2026_12_29_000004_create_ai_draft_approvals.php
+@@ -0,0 +1,20 @@
++<?php
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++return new class extends Migration {
++    public function up(): void {
++        Schema::create('ai_draft_approvals',function(Blueprint $t){
++            $t->uuid('id')->primary();$t->uuid('request_id')->unique();
++            $t->unsignedBigInteger('company_id')->index();$t->unsignedBigInteger('user_id');
++            $t->string('fingerprint',64);$t->string('status',20)->default('pending');
++            $t->timestamp('expires_at');$t->timestamp('decided_at')->nullable();$t->timestamps();
++        });
++        Schema::create('ai_reviewed_drafts',function(Blueprint $t){
++            $t->uuid('approval_id')->primary();$t->unsignedBigInteger('company_id')->index();
++            $t->unsignedBigInteger('user_id');$t->longText('draft');$t->timestamps();
++        });
++    }
++    public function down(): void {Schema::dropIfExists('ai_reviewed_drafts');Schema::dropIfExists('ai_draft_approvals');}
++};
+diff --git a/frontend/react/src/features/ai/AIDraftPanel.tsx b/frontend/react/src/features/ai/AIDraftPanel.tsx
+index 58403a7..79e5122 100644
+--- a/frontend/react/src/features/ai/AIDraftPanel.tsx
++++ b/frontend/react/src/features/ai/AIDraftPanel.tsx
+@@ -14,6 +14,7 @@ export function AIDraftPanel({companyId, initialTitle = ''}:{companyId:number;in
+   const [state,setState]=useState<z.infer<typeof stateSchema>>()
+   const [error,setError]=useState('')
+   const [busy,setBusy]=useState(false)
++  const [proposal,setProposal]=useState<{id:string;fingerprint:string;status:string;preview?:unknown}>()
+   const [pdf,setPdf]=useState<File | null>(null)
+   const [approved,setApproved]=useState(false)
+   const key=useRef<string | null>(null)
+@@ -50,7 +51,7 @@ export function AIDraftPanel({companyId, initialTitle = ''}:{companyId:number;in
+       }}>Extract and review</button>
+     </div>}
+     <form className="space-y-2" onSubmit={async e=>{
+-      e.preventDefault();setBusy(true);setError('');setState(undefined)
++      e.preventDefault();setBusy(true);setError('');setState(undefined);setProposal(undefined)
+       try {
+         key.current ??= crypto.randomUUID()
+         const result=await write('post',path,{feature,title,text,requirements:requirements.split('\n').map(x=>x.trim()).filter(Boolean).slice(0,20),request_key:key.current})
+@@ -66,6 +67,16 @@ export function AIDraftPanel({companyId, initialTitle = ''}:{companyId:number;in
+     </form>
+     {error && <p role="alert">{error}</p>}
+     {state && <p aria-live="polite">{t(state.status)}</p>}
++    {import.meta.env.VITE_AIENGINE_APPROVALS_ENABLED === 'true' && state?.status==='succeeded' && ['job-description','interview-questions'].includes(feature) && <div className="space-y-2">
++      <button type="button" disabled={busy||!!proposal} onClick={async()=>{setBusy(true);try{
++        setProposal(z.object({id:z.string().uuid(),fingerprint:z.string(),status:z.string(),preview:z.unknown().optional()}).parse(await write('post',path+'/'+state.id+'/proposal',{})))
++      }catch(e){setError(errorText(e))}finally{setBusy(false)}}}>Propose internal draft save</button>
++      {proposal && <div><p>Save this exact reviewed draft internally; no job publication or candidate action.</p><pre className="whitespace-pre-wrap">{JSON.stringify(proposal.preview,null,2)}</pre>
++        {proposal.status==='pending' && ['approve','reject'].map(decision=><button type="button" key={decision} disabled={busy} className="border rounded p-1 mr-2" onClick={async()=>{setBusy(true);try{
++          const r=z.object({status:z.string()}).parse(await write('post','/api/v1/spa/companies/'+companyId+'/ai/approvals/'+proposal.id,{fingerprint:proposal.fingerprint,decision}))
++          setProposal({...proposal,status:r.status})
++        }catch(e){setError(errorText(e))}finally{setBusy(false)}}}>{decision}</button>)}<p>{proposal.status}</p></div>}
++    </div>}
+     {state?.status==='succeeded' && <pre className="whitespace-pre-wrap break-words">{JSON.stringify(state.result,null,2)}</pre>}
+   </section>
+ }
+diff --git a/routes/api.php b/routes/api.php
+index b0cbf02..ac5bf33 100644
+--- a/routes/api.php
++++ b/routes/api.php
+@@ -160,3 +160,8 @@
+ Route::prefix('v1/spa')->middleware(['auth:sanctum','throttle:private-api', EnsureSanctumAccount::class.':profile:read', \App\Http\Middleware\EnsureSpaSession::class,'throttle:3,1'])->group(function () {
+     Route::post('companies/{company}/ai/documents/extract',[\App\Http\Controllers\Api\V1\AIDocumentController::class,'extract'])->whereNumber('company');
+ });
++
++Route::prefix('v1/spa')->middleware(['auth:sanctum','throttle:private-api', EnsureSanctumAccount::class.':profile:read', \App\Http\Middleware\EnsureSpaSession::class,'throttle:10,1'])->group(function () {
++    Route::post('companies/{company}/ai/requests/{id}/proposal',[\App\Http\Controllers\Api\V1\AIDraftApprovalController::class,'propose'])->whereNumber('company')->whereUuid('id');
++    Route::post('companies/{company}/ai/approvals/{approval}',[\App\Http\Controllers\Api\V1\AIDraftApprovalController::class,'decide'])->whereNumber('company')->whereUuid('approval');
++});
